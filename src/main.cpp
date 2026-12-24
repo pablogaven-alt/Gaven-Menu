@@ -6,6 +6,7 @@
 #include <Geode/modify/PauseLayer.hpp>
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/PlayerObject.hpp>
+#include <Geode/ui/GeodeUI.hpp>
 #include <ctime>
 #include <sstream>
 #include <vector>
@@ -49,7 +50,8 @@ static void loadMacro(int level) {
     MacroInput i;
     while (in >> i.tick >> i.down >> i.button >> i.p1) s_macro.push_back(i);
 }
-static bool cheating() { return s_bot == 2 || on("noclip") || speed() != 1.0 || on("safe-mode"); }
+static bool cheating() { return s_bot == 2 || on("noclip") || on("jump-hack") || on("auto-click")
+    || on("no-rotation") || on("hide-player") || speed() != 1.0 || on("safe-mode"); }
 static int s_clicks = 0;
 static int s_deaths = 0;
 static bool s_held = false;
@@ -68,7 +70,9 @@ static ccColor3B hue(float h) {
 struct Feature { char const* key; char const* name; int tab; };
 static constexpr Feature FEATURES[] = {
     {"noclip", "Noclip", 0}, {"noclip-flash", "Noclip Flash", 0},
-    {"noclip-limit", "Noclip 90% Limit", 0}, {"hitbox", "Player Hitbox", 0},
+    {"noclip-limit", "Noclip 90% Limit", 0},
+    {"jump-hack", "Jump Hack", 0}, {"hide-player", "Hide Player", 0}, {"auto-click", "Auto Clicker", 0},
+    {"no-rotation", "No Rotation", 0}, {"death-marks", "Death Markers", 0}, {"hitbox", "Player Hitbox", 0},
     {"no-death-fx", "No Death Effect", 0}, {"safe-mode", "Always Safe Mode", 0},
     {"auto-practice", "Auto Practice", 0},
     {"no-trail", "No Wave Trail", 1}, {"no-shake", "No Camera Shake", 1},
@@ -84,6 +88,10 @@ static constexpr Feature FEATURES[] = {
     {"rainbow-player", "Rainbow Player", 4}, {"rainbow-hud", "Rainbow Labels", 4},
     {"disco", "Disco Mode", 4},
     {"rainbow", "Rainbow Title", 5},
+    {"border", "Neon Border", 4}, {"lines", "Guide Lines", 4}, {"snow", "Snowfall", 4},
+    {"rings", "Click Rings", 4}, {"milestones", "Milestones", 4}, {"big-percent", "Big Percent", 1},
+    {"hud-mode", "Gamemode", 2}, {"hud-run", "Run Timer", 2}, {"hud-x", "X Position", 2},
+    {"hud-speed", "Speed Label", 2},
 };
 static constexpr int COUNT = sizeof(FEATURES) / sizeof(Feature);
 static constexpr char const* TABS[] = { "Player", "Visual", "Labels", "Speed", "Fun", "Theme", "Bot" };
@@ -121,6 +129,10 @@ protected:
     bool init() {
         if (!Popup::init(420.f, 270.f, "GJ_square05.png")) return false;
         this->setTitle("GAVEN MENU");
+        auto logo = createModLogo(Mod::get());
+        logo->setScale(30.f / logo->getContentSize().width);
+        logo->setPosition({ 100.f, 248.f });
+        m_mainLayer->addChild(logo);
 
         m_side = CCLayerColor::create(ccc4(0, 0, 0, 90), 100.f, 215.f);
         m_side->setPosition({ 10.f, 12.f });
@@ -151,13 +163,13 @@ protected:
         for (int i = 0; i < COUNT; i++) {
             int t = FEATURES[i].tab;
             int n = rows[t]++;
-            bool wide = t <= 2; // two columns
+            bool wide = t <= 2 || t == 4; // two columns
             float x = wide && n % 2 ? 275.f : 135.f;
-            float y = t == 5 ? 45.f : 205.f - (wide ? n / 2 : n) * 30.f;
+            float y = t == 5 ? 45.f : 205.f - (wide ? n / 2 : n) * 24.f;
             auto toggle = CCMenuItemToggler::createWithStandardSprites(
                 this, menu_selector(GavenPopup::onToggle), 0.65f);
-            auto card = CCLayerColor::create(ccc4(255, 255, 255, 18), wide ? 136.f : 276.f, 26.f);
-            card->setPosition({ x - 14.f, y - 13.f });
+            auto card = CCLayerColor::create(ccc4(255, 255, 255, 18), wide ? 136.f : 276.f, 22.f);
+            card->setPosition({ x - 14.f, y - 11.f });
             m_pages[t]->addChild(card, -1);
             toggle->setTag(i);
             toggle->toggle(on(FEATURES[i].key));
@@ -271,9 +283,15 @@ public:
 };
 
 static void addOpenButton(CCNode* parent, CCObject* target, SEL_MenuHandler callback) {
-    auto face = ButtonSprite::create("GM");
-    face->runAction(CCRepeatForever::create(CCSequence::create(
-        CCScaleTo::create(0.8f, 1.1f), CCScaleTo::create(0.8f, 1.f), nullptr)));
+    auto face = CCNode::create();
+    face->setContentSize({ 44.f, 44.f });
+    auto logo = createModLogo(Mod::get());
+    float base = 42.f / logo->getContentSize().width;
+    logo->setScale(base);
+    logo->setPosition({ 22.f, 22.f });
+    logo->runAction(CCRepeatForever::create(CCSequence::create(
+        CCScaleTo::create(0.8f, base * 1.1f), CCScaleTo::create(0.8f, base), nullptr)));
+    face->addChild(logo);
     auto button = CCMenuItemSpriteExtra::create(face, target, callback);
     auto menu = CCMenu::create();
     menu->addChild(button);
@@ -309,6 +327,12 @@ class $modify(GavenPlayLayer, PlayLayer) {
         std::deque<CCPoint> points;
         CCLayerColor *top = nullptr, *bottom = nullptr, *night = nullptr, *bar = nullptr, *key = nullptr;
         CCLabelBMFont* mark = nullptr;
+        CCDrawNode* fx = nullptr;
+        CCLabelBMFont *big = nullptr, *pop = nullptr;
+        int mile = 0;
+        float run = 0.f;
+        bool hidden = false;
+        std::vector<CCPoint> deathSpots;
         CCLabelBMFont* hud = nullptr;
         CCLayerColor* flash = nullptr;
     };
@@ -322,6 +346,8 @@ class $modify(GavenPlayLayer, PlayLayer) {
         s_recent.clear();
         s_held = false;
         m_fields->points.clear();
+        m_fields->mile = 0;
+        m_fields->run = 0.f;
         if (m_fields->trail) m_fields->trail->clear();
         PlayLayer::resetLevel();
         s_tick = 0;
@@ -373,6 +399,16 @@ class $modify(GavenPlayLayer, PlayLayer) {
             this->addChild(f->mark, 1001);
             f->trail = CCDrawNode::create();
             m_objectLayer->addChild(f->trail, 10);
+            f->fx = CCDrawNode::create();
+            this->addChild(f->fx, 998);
+            f->big = CCLabelBMFont::create("", "bigFont.fnt");
+            f->big->setPosition({ size.width / 2, size.height - 45.f });
+            f->big->setOpacity(90);
+            this->addChild(f->big, 997);
+            f->pop = CCLabelBMFont::create("", "goldFont.fnt");
+            f->pop->setPosition({ size.width / 2, size.height * 0.68f });
+            f->pop->setOpacity(0);
+            this->addChild(f->pop, 1002);
         }
 
         f->frames++;
@@ -407,6 +443,43 @@ class $modify(GavenPlayLayer, PlayLayer) {
         f->hud->setColor(on("rainbow-hud") ? hue(f->time * 0.3f) : ccColor3B{255, 255, 255});
         f->best = std::max(f->best, static_cast<float>(this->getCurrentPercent()));
 
+        f->run += real;
+        f->big->setVisible(on("big-percent"));
+        int mile = static_cast<int>(this->getCurrentPercent()) / 25;
+        if (mile > f->mile && mile < 4) {
+            f->mile = mile;
+            if (on("milestones")) {
+                auto msg = fmt::format("{}%!", mile * 25);
+                f->pop->setString(msg.c_str());
+                f->pop->stopAllActions();
+                f->pop->runAction(CCSequence::create(CCFadeIn::create(0.1f),
+                    CCDelayTime::create(0.7f), CCFadeOut::create(0.4f), nullptr));
+            }
+        }
+        f->fx->clear();
+        if (on("border")) {
+            auto c = hue(f->time * 0.2f);
+            auto col = ccc4f(c.r / 255.f, c.g / 255.f, c.b / 255.f, 1.f);
+            CCPoint q[] = { {1.f, 1.f}, {size.width - 1.f, 1.f},
+                {size.width - 1.f, size.height - 1.f}, {1.f, size.height - 1.f} };
+            for (int i = 0; i < 4; i++) f->fx->drawSegment(q[i], q[(i + 1) % 4], 2.f, col);
+        }
+        if (on("snow")) {
+            for (int i = 0; i < 40; i++) {
+                float x = std::fmod(i * 97.f + std::sin(f->time + i) * 15.f + size.width, size.width);
+                float y = size.height - std::fmod(f->time * (20.f + i % 5 * 9.f) + i * 53.f, size.height);
+                f->fx->drawDot({ x, y }, 1.f + i % 3 * 0.5f, ccc4f(0.7f, 0.7f, 0.7f, 0.7f));
+            }
+        }
+
+        bool hide = on("hide-player");
+        if (hide || f->hidden) {
+            if (m_player1) m_player1->setVisible(!hide);
+            if (m_player2 && m_gameState.m_isDualMode) m_player2->setVisible(!hide);
+            f->hidden = hide;
+        }
+        if (on("no-rotation") && m_player1) m_player1->setRotation(0.f);
+
         f->night->setVisible(on("night"));
         f->top->setVisible(on("cinema"));
         f->bottom->setVisible(on("cinema"));
@@ -431,6 +504,30 @@ class $modify(GavenPlayLayer, PlayLayer) {
             }
         } else f->points.clear();
 
+        if (on("death-marks")) {
+            for (auto& spot : f->deathSpots) f->trail->drawDot(spot, 5.f, ccc4f(0.8f, 0.f, 0.f, 0.8f));
+        }
+        if (on("lines") && m_player1) {
+            auto p = m_player1->getPosition();
+            auto col = ccc4f(0.5f, 0.5f, 0.5f, 0.5f);
+            f->trail->drawSegment({ p.x - 700.f, p.y }, { p.x + 700.f, p.y }, 0.5f, col);
+            f->trail->drawSegment({ p.x, p.y - 400.f }, { p.x, p.y + 400.f }, 0.5f, col);
+        }
+        if (on("rings") && m_player1) {
+            auto p = m_player1->getPosition();
+            for (float clicked : s_recent) {
+                float age = f->time - clicked;
+                if (age > 0.3f) continue;
+                float radius = 12.f + age * 120.f, fade = 1.f - age / 0.3f;
+                auto col = ccc4f(fade, fade, fade, fade);
+                for (int i = 0; i < 16; i++) {
+                    float a = i * 0.3927f, b = a + 0.3927f;
+                    f->trail->drawSegment({ p.x + std::cos(a) * radius, p.y + std::sin(a) * radius },
+                        { p.x + std::cos(b) * radius, p.y + std::sin(b) * radius }, 0.8f, col);
+                }
+            }
+        }
+
         if (on("hitbox") && m_player1) {
             auto box = m_player1->getObjectRect();
             CCPoint v[] = {
@@ -448,6 +545,18 @@ class $modify(GavenPlayLayer, PlayLayer) {
         if (f->refresh < 0.1f) return;
         f->refresh = 0.f;
         std::string text;
+        auto big = fmt::format("{:.0f}%", this->getCurrentPercent());
+        f->big->setString(big.c_str());
+        if (on("hud-mode") && m_player1) {
+            auto p = m_player1;
+            auto mode = p->m_isShip ? "Ship" : p->m_isBall ? "Ball" : p->m_isBird ? "UFO"
+                : p->m_isDart ? "Wave" : p->m_isRobot ? "Robot" : p->m_isSpider ? "Spider"
+                : p->m_isSwing ? "Swing" : "Cube";
+            text += fmt::format("Mode: {}\n", mode);
+        }
+        if (on("hud-run")) text += fmt::format("Run: {:.1f}s\n", f->run);
+        if (on("hud-x") && m_player1) text += fmt::format("X: {:.0f}\n", m_player1->getPositionX());
+        if (on("hud-speed")) text += fmt::format("Speed: {:.2f}x\n", speed());
         if (on("hud-name")) text += fmt::format("{}\n", m_level->m_levelName);
         if (on("hud-fps")) text += fmt::format("FPS: {:.0f}\n", f->fps);
         if (on("hud-clock")) {
@@ -484,6 +593,12 @@ class $modify(GavenPlayLayer, PlayLayer) {
         }
         bool testMode = m_isTestMode;
         if (m_fields->cheated) m_isTestMode = true;
+        auto& spots = m_fields->deathSpots;
+        if (object != m_anticheatSpike && player
+            && (spots.empty() || ccpDistance(spots.back(), player->getPosition()) > 5.f)) {
+            if (spots.size() >= 100) spots.erase(spots.begin());
+            spots.push_back(player->getPosition());
+        }
         PlayLayer::destroyPlayer(player, object);
         m_isTestMode = testMode;
     }
@@ -512,6 +627,9 @@ class $modify(GJBaseGameLayer) {
                 s_feeding = false;
             }
             s_inTick = true;
+            if (on("auto-click") && s_bot != 2 && s_tick % 12 == 0) {
+                this->handleButton(s_tick % 24 == 0, 1, true);
+            }
         }
         GJBaseGameLayer::processCommands(dt, isHalfTick, isLastTick);
         if (playing) s_inTick = false;
@@ -520,6 +638,10 @@ class $modify(GJBaseGameLayer) {
         if (static_cast<GJBaseGameLayer*>(PlayLayer::get()) == this) {
             if (s_bot == 2 && !s_feeding) return;
             if (s_bot == 1) s_macro.push_back({ s_inTick ? s_tick : s_tick + 1, down, button, isPlayer1 });
+            if (down && button == 1 && on("jump-hack")) {
+                if (m_player1) m_player1->m_isOnGround = true;
+                if (m_player2) m_player2->m_isOnGround = true;
+            }
         }
         if (button == 1) s_held = down;
         if (down) {
@@ -556,4 +678,3 @@ class $modify(CCScheduler) {
         CCScheduler::update(dt);
     }
 };
- 
