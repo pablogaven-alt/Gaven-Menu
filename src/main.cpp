@@ -124,7 +124,7 @@ protected:
             toggle->setPosition({ x, y });
             m_menus[t]->addChild(toggle);
             auto label = CCLabelBMFont::create(FEATURES[i].name, "bigFont.fnt");
-            label->limitWidth(wide ? 100.f : 220.f, 0.45f, 0.1f);
+            label->limitLabelWidth(wide ? 100.f : 220.f, 0.45f, 0.1f);
             label->setAnchorPoint({ 0.f, 0.5f });
             label->setPosition({ x + 23.f, y });
             m_pages[t]->addChild(label);
