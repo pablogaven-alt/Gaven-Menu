@@ -63,13 +63,15 @@ static int s_fwClick = -1, s_fwDir = -1, s_fwShift = 1, s_fwGood = 1, s_fwTarget
 static std::string s_fwSummary = "Nothing measured yet.";
 
 static float s_fwStart = 0.f;
+static bool s_fwDied = false;
 static ccColor3B fwColor(int n) {
     static const ccColor3B c[] = { {255,50,50}, {255,140,30}, {255,230,40}, {255,255,255},
         {60,230,60}, {130,255,130}, {50,240,255}, {90,200,255}, {60,140,255}, {60,140,255}, {190,190,190} };
     return c[std::clamp(n, 1, 11) - 1];
 }
 static void fwStore(size_t i) { // releases that don't matter are left out
-    if (s_fwBase[i].down || s_fwGood < 20) s_fwResults.push_back({ s_fwBase[i].tick, s_fwGood });
+    if (s_fwBase[i].down || s_fwDied) s_fwResults.push_back({ s_fwBase[i].tick, s_fwGood });
+    s_fwDied = false;
 }
 // sets up the next trial; a moved press takes its release with it
 static void fwNext() {
@@ -83,13 +85,20 @@ static void fwNext() {
                 break;
             }
         }
-        int shift = s_fwDir * s_fwShift;
-        bool fits = in.tick + shift > (i ? s_fwBase[i - 1].tick : 0)
-            && (last + 1 >= s_fwBase.size() || s_fwBase[last].tick + shift < s_fwBase[last + 1].tick);
+        int tick = in.tick + s_fwDir * s_fwShift;
+        bool hasNext = last + 1 < s_fwBase.size();
+        int next = hasNext ? s_fwBase[last + 1].tick : in.tick + 100000;
+        // an earlier press may shorten the hold before it
+        bool cutPrev = in.down && i > 1 && !s_fwBase[i - 1].down;
+        int lower = i ? s_fwBase[i - (cutPrev ? 2 : 1)].tick + (cutPrev ? 1 : 0) : 0;
+        // a later press may shorten its own hold before the next one
+        int release = last != i ? std::min(s_fwBase[last].tick + s_fwDir * s_fwShift, next - 1) : tick;
+        bool fits = tick > lower && tick < next && (last == i || release > tick);
         if (fits && s_fwGood < 20) {
             s_macro = s_fwBase;
-            s_macro[i].tick += shift;
-            if (last != i) s_macro[last].tick += shift;
+            s_macro[i].tick = tick;
+            if (last != i) s_macro[last].tick = release;
+            if (cutPrev && tick <= s_macro[i - 1].tick) s_macro[i - 1].tick = tick - 1;
             s_fwTarget = s_fwBase[last].tick + 120; // half a second after the input
             return;
         }
@@ -121,13 +130,16 @@ static void fwAdvance(bool passed) {
             return;
         }
         s_fwClick = 0;
+        s_fwDied = false;
     } else if (passed) {
         s_fwGood++;
         s_fwShift++;
     } else if (s_fwDir < 0) {
+        s_fwDied = true;
         s_fwDir = 1;
         s_fwShift = 1;
     } else {
+        s_fwDied = true;
         fwStore(s_fwPresses[s_fwClick]);
         s_fwClick++;
         s_fwDir = -1;
@@ -694,6 +706,12 @@ class $modify(GavenPlayLayer, PlayLayer) {
         PlayLayer::resetLevel();
         s_tick = 0;
         s_next = 0;
+        if (s_bot == 2) {
+            s_feeding = true;
+            this->handleButton(false, 1, true);
+            this->handleButton(false, 1, false);
+            s_feeding = false;
+        }
         int level = m_level->m_levelID.value();
         if (s_picked) s_macroLevel = level;
         if (s_bot == 1) {
@@ -899,6 +917,7 @@ class $modify(GavenPlayLayer, PlayLayer) {
             auto line = done ? fmt::format("Analysis {}/{} - ETA {}s", done, count, eta)
                 : std::string("Checking the replay...");
             f->progress->setString(line.c_str());
+            f->progress->setColor(hue(f->time * 0.5f));
         }
 
         f->night->setVisible(on("night"));
@@ -909,6 +928,12 @@ class $modify(GavenPlayLayer, PlayLayer) {
         f->bar->setColor(accent());
         float done = std::clamp(static_cast<float>(this->getCurrentPercent()) / 100.f, 0.f, 1.f);
         f->bar->setContentSize({ size.width * done, 3.f });
+        if (s_fw && !s_fwPresses.empty()) { // rainbow analysis progress
+            f->bar->setVisible(true);
+            f->bar->setColor(hue(f->time * 0.5f));
+            float part = std::max(s_fwClick, 0) / static_cast<float>(s_fwPresses.size());
+            f->bar->setContentSize({ size.width * part, 5.f });
+        }
         f->key->setVisible(on("keys"));
         f->key->setColor(s_held ? accent() : ccColor3B{255, 255, 255});
         f->key->setOpacity(s_held ? 230 : 60);
@@ -1079,8 +1104,8 @@ class $modify(GJBaseGameLayer) {
     void handleButton(bool down, int button, bool isPlayer1) {
         if (static_cast<GJBaseGameLayer*>(PlayLayer::get()) == this) {
             if (s_bot == 2 && !s_feeding) return;
-            if (s_bot == 1) s_macro.push_back({ static_cast<int>(m_gameState.m_currentProgress), down, button, isPlayer1 });
-            if (s_feeding && s_bot == 2 && !s_fw) {
+            if (s_bot == 1) s_macro.push_back({ s_inTick ? s_tick : static_cast<int>(m_gameState.m_currentProgress), down, button, isPlayer1 });
+            if (s_feeding && s_next && s_bot == 2 && !s_fw) {
                 for (auto& res : s_fwResults) if (res.first == s_macro[s_next - 1].tick) s_fwShow = res.second;
             }
             if (down && button == 1 && on("jump-hack") && !s_fw) {
@@ -1119,7 +1144,7 @@ class $modify(PlayerObject) {
 
 class $modify(CCScheduler) {
     void update(float dt) {
-        if (PlayLayer::get()) dt *= s_fw ? 4.f : static_cast<float>(speed()); // time-lapse analysis
+        if (PlayLayer::get()) dt *= s_fw ? 8.f : static_cast<float>(speed()); // time-lapse analysis
         CCScheduler::update(dt);
     }
 };
