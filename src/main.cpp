@@ -205,7 +205,12 @@ static bool importMacro(fs::path const& path) {
 static std::vector<fs::path> allMacros() {
     std::vector<fs::path> found;
     std::error_code error;
-    for (auto& dir : { macroDir(), dirs::getModsSaveDir() / "eclipse.eclipse-menu" }) {
+    std::vector<fs::path> roots;
+    roots.push_back(macroDir());
+    // Eclipse's save folder sits next to this mod's save folder
+    fs::path mine = Mod::get()->getSaveDir();
+    roots.push_back(mine.parent_path() / "eclipse.eclipse-menu");
+    for (auto& dir : roots) {
         for (fs::recursive_directory_iterator it(dir, error), end; !error && it != end; it.increment(error)) {
             auto ext = it->path().extension();
             if (ext == ".gmm" || ext == ".gdr2") found.push_back(it->path());
