@@ -39,6 +39,7 @@ static std::vector<MacroInput> s_macro;
 static int s_bot = 0, s_armed = 0, s_tick = 0, s_macroLevel = 0;
 static size_t s_next = 0;
 static bool s_inTick = false, s_feeding = false;
+static bool s_picked = false; // a macro chosen from the list
 
 static std::string macroKey(int level) { return fmt::format("macro-{}", level); }
 static void saveMacro() {
@@ -135,7 +136,6 @@ static void fwAdvance(bool passed) {
     fwNext();
 }
 namespace fs = std::filesystem;
-static bool s_picked = false; // a macro chosen from the list
 // Geode paths are not std paths, so convert them explicitly
 static fs::path toStd(auto const& p) {
     if constexpr (requires { p.toStdPath(); }) return p.toStdPath();
