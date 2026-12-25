@@ -659,6 +659,11 @@ class $modify(GavenPlayLayer, PlayLayer) {
         int mile = 0;
         float run = 0.f;
         bool hidden = false;
+        CCDrawNode* keyDraw = nullptr;
+        CCLabelBMFont* keyCount = nullptr;
+        float press = 0.f;
+        int lastClicks = 0;
+        std::deque<std::pair<float, float>> bars; // start, end (-1 while held)
         int seen[12] = {}, lastWindow = 0;
         CCLabelBMFont* rows[10] = {};
         CCLabelBMFont *ms = nullptr, *progress = nullptr;
@@ -699,6 +704,8 @@ class $modify(GavenPlayLayer, PlayLayer) {
         s_held = false;
         m_fields->points.clear();
         m_fields->mile = 0;
+        m_fields->bars.clear();
+        m_fields->lastClicks = 0;
         for (int i = 0; i < 12; i++) m_fields->seen[i] = 0;
         m_fields->lastWindow = 0;
         m_fields->run = 0.f;
@@ -793,6 +800,10 @@ class $modify(GavenPlayLayer, PlayLayer) {
             f->ms = make(6.f, size.height - 142.f, 0.28f);
             f->progress = make(size.width / 2, size.height - 30.f, 0.4f);
             f->progress->setAnchorPoint({ 0.5f, 0.5f });
+            f->keyDraw = CCDrawNode::create();
+            this->addChild(f->keyDraw, 1003);
+            f->keyCount = make(size.width - 32.f, 32.f, 0.4f);
+            f->keyCount->setAnchorPoint({ 0.5f, 0.5f });
             auto layer = [this](ccColor4B c, float w, float h, float x, float y, int z) {
                 auto node = CCLayerColor::create(c, w, h);
                 node->setPosition({ x, y });
@@ -934,9 +945,46 @@ class $modify(GavenPlayLayer, PlayLayer) {
             float part = std::max(s_fwClick, 0) / static_cast<float>(s_fwPresses.size());
             f->bar->setContentSize({ size.width * part, 5.f });
         }
-        f->key->setVisible(on("keys"));
-        f->key->setColor(s_held ? accent() : ccColor3B{255, 255, 255});
-        f->key->setOpacity(s_held ? 230 : 60);
+        f->key->setVisible(false);
+        f->keyDraw->clear();
+        f->keyCount->setVisible(on("keys"));
+        if (s_clicks != f->lastClicks) { // catches taps shorter than a frame
+            if (!f->bars.empty() && f->bars.back().second < 0.f) f->bars.back().second = f->time;
+            if (s_clicks > f->lastClicks) f->bars.push_back({ f->time, -1.f });
+            f->lastClicks = s_clicks;
+        }
+        if (!s_held && !f->bars.empty() && f->bars.back().second < 0.f)
+            f->bars.back().second = f->time + 0.03f;
+        f->press += ((s_held ? 1.f : 0.f) - f->press) * std::min(1.f, real * 18.f);
+        while (!f->bars.empty() && f->bars.front().second >= 0.f && f->time - f->bars.front().second > 1.f)
+            f->bars.pop_front();
+        if (on("keys")) {
+            float cx = size.width - 32.f, cy = 32.f;
+            auto base = accent();
+            auto tint = [&](float a) {
+                return ccc4f(base.r / 255.f * a, base.g / 255.f * a, base.b / 255.f * a, a);
+            };
+            auto box = [&](float x, float y0, float y1, float half, ccColor4F fill, float width, ccColor4F edge) {
+                CCPoint v[] = { { x - half, y0 }, { x + half, y0 }, { x + half, y1 }, { x - half, y1 } };
+                f->keyDraw->drawPolygon(v, 4, fill, width, edge);
+            };
+            for (auto& bar : f->bars) {
+                float top = std::min(58.f + (f->time - bar.first) * 120.f, 180.f);
+                float low = 58.f + (bar.second < 0.f ? 0.f : std::max(0.f, f->time - bar.second) * 120.f);
+                float fade = std::clamp(1.f - (low - 58.f) / 120.f, 0.f, 1.f);
+                if (top > low) box(cx, low, top, 9.f, tint(0.7f * fade), 0.8f, tint(fade));
+                float age = f->time - bar.first;
+                if (age < 0.35f) {
+                    float grow = 22.f + age * 60.f;
+                    box(cx, cy - grow, cy + grow, grow, tint(0.f), 1.2f, tint(1.f - age / 0.35f));
+                }
+            }
+            float half = 22.f - 4.f * f->press;
+            box(cx, cy - half, cy + half, half, tint(0.15f + 0.75f * f->press), 1.5f, tint(1.f));
+            auto count = std::to_string(s_clicks);
+            f->keyCount->setString(count.c_str());
+            f->keyCount->setScale(0.4f + 0.15f * f->press);
+        }
 
         f->trail->clear();
         if (on("rainbow-trail") && m_player1) {
