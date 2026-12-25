@@ -979,7 +979,7 @@ class $modify(GavenPlayLayer, PlayLayer) {
                     float a = (corner + (i % 4) / 3.f) * 1.5708f;
                     float px = corner == 0 || corner == 3 ? x + half - round : x - half + round;
                     float py = corner < 2 ? y1 - round : y0 + round;
-                    v[i] = { px + std::cos(a) * round, py + std::sin(a) * round };
+                    v[i] = CCPoint(px + std::cos(a) * round, py + std::sin(a) * round);
                 }
                 f->keyDraw->drawPolygon(v, 16, fill, width, edge);
             };
