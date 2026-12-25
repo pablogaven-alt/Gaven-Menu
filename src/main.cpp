@@ -61,45 +61,54 @@ static std::vector<size_t> s_fwPresses;
 static int s_fwClick = -1, s_fwDir = -1, s_fwShift = 1, s_fwGood = 1, s_fwTarget = 0, s_fwShow = 0;
 static std::string s_fwSummary = "Nothing measured yet.";
 
-// sets up the next trial that fits between the clicks around it
+static float s_fwStart = 0.f;
+static ccColor3B fwColor(int n) {
+    static const ccColor3B c[] = { {255,50,50}, {255,140,30}, {255,230,40}, {255,255,255},
+        {60,230,60}, {130,255,130}, {50,240,255}, {90,200,255}, {60,140,255}, {60,140,255}, {190,190,190} };
+    return c[std::clamp(n, 1, 11) - 1];
+}
+static void fwStore(size_t i) { // releases that don't matter are left out
+    if (s_fwBase[i].down || s_fwGood < 20) s_fwResults.push_back({ s_fwBase[i].tick, s_fwGood });
+}
+// sets up the next trial; a moved press takes its release with it
 static void fwNext() {
     while (s_fwClick < static_cast<int>(s_fwPresses.size())) {
-        size_t i = s_fwPresses[s_fwClick];
-        int tick = s_fwBase[i].tick + s_fwDir * s_fwShift;
-        bool fits = tick > (i ? s_fwBase[i - 1].tick : 0)
-            && (i + 1 >= s_fwBase.size() || tick < s_fwBase[i + 1].tick);
+        size_t i = s_fwPresses[s_fwClick], last = i;
+        auto in = s_fwBase[i];
+        if (in.down) {
+            for (size_t j = i + 1; j < s_fwBase.size(); j++) {
+                if (s_fwBase[j].button != in.button || s_fwBase[j].p1 != in.p1) continue;
+                if (!s_fwBase[j].down) last = j;
+                break;
+            }
+        }
+        int shift = s_fwDir * s_fwShift;
+        bool fits = in.tick + shift > (i ? s_fwBase[i - 1].tick : 0)
+            && (last + 1 >= s_fwBase.size() || s_fwBase[last].tick + shift < s_fwBase[last + 1].tick);
         if (fits && s_fwGood < 20) {
             s_macro = s_fwBase;
-            s_macro[i].tick = tick;
-            bool more = s_fwClick + 2 < static_cast<int>(s_fwPresses.size());
-            s_fwTarget = more ? s_fwBase[s_fwPresses[s_fwClick + 2]].tick + 1 : s_fwBase[i].tick + 60;
+            s_macro[i].tick += shift;
+            if (last != i) s_macro[last].tick += shift;
+            s_fwTarget = s_fwBase[last].tick + 120; // half a second after the input
             return;
         }
         if (s_fwDir < 0 && s_fwGood < 20) {
             s_fwDir = 1;
             s_fwShift = 1;
         } else {
-            s_fwResults.push_back({ s_fwBase[i].tick, s_fwGood });
+            fwStore(i);
             s_fwClick++;
             s_fwDir = -1;
             s_fwShift = s_fwGood = 1;
         }
     }
-    // finished
-    int counts[7] = {}, tightest = 20;
-    float total = 0.f;
-    for (auto& res : s_fwResults) {
-        counts[std::min(res.second, 6)]++;
-        tightest = std::min(tightest, res.second);
-        total += res.second;
-    }
-    s_fwSummary = fmt::format("Inputs: {}\nTightest: {}f\nAverage: {:.1f}f\n", s_fwResults.size(),
-        tightest, total / std::max<size_t>(1, s_fwResults.size()));
-    for (int n = 1; n <= 6; n++)
-        if (counts[n]) s_fwSummary += fmt::format("{}{}f: {}\n", n, n == 6 ? "+" : "", counts[n]);
+    int tightest = 20;
+    for (auto& res : s_fwResults) tightest = std::min(tightest, res.second);
+    s_fwSummary = fmt::format("Clicks measured: {}\nTightest: {}f", s_fwResults.size(), tightest);
     s_macro = s_fwBase;
+    s_picked = true;
     s_fw = false;
-    s_bot = s_armed = 0;
+    s_bot = s_armed = 2; // play it back with the numbers
 }
 static void fwAdvance(bool passed) {
     s_fwDead = s_fwPassed = false;
@@ -118,7 +127,7 @@ static void fwAdvance(bool passed) {
         s_fwDir = 1;
         s_fwShift = 1;
     } else {
-        s_fwResults.push_back({ s_fwBase[s_fwPresses[s_fwClick]].tick, s_fwGood });
+        fwStore(s_fwPresses[s_fwClick]);
         s_fwClick++;
         s_fwDir = -1;
         s_fwShift = s_fwGood = 1;
@@ -638,6 +647,9 @@ class $modify(GavenPlayLayer, PlayLayer) {
         int mile = 0;
         float run = 0.f;
         bool hidden = false;
+        int seen[12] = {}, lastWindow = 0;
+        CCLabelBMFont* rows[10] = {};
+        CCLabelBMFont *ms = nullptr, *progress = nullptr;
         std::vector<CCPoint> deathSpots;
         CCLabelBMFont* hud = nullptr;
         CCLayerColor* flash = nullptr;
@@ -657,6 +669,7 @@ class $modify(GavenPlayLayer, PlayLayer) {
             else {
                 s_fw = true;
                 s_armed = 2;
+                s_fwStart = m_fields->time;
                 s_fwResults.clear();
                 s_fwClick = -1;
                 s_fwDir = -1;
@@ -674,6 +687,8 @@ class $modify(GavenPlayLayer, PlayLayer) {
         s_held = false;
         m_fields->points.clear();
         m_fields->mile = 0;
+        for (int i = 0; i < 12; i++) m_fields->seen[i] = 0;
+        m_fields->lastWindow = 0;
         m_fields->run = 0.f;
         if (m_fields->trail) m_fields->trail->clear();
         PlayLayer::resetLevel();
@@ -697,19 +712,36 @@ class $modify(GavenPlayLayer, PlayLayer) {
             fwAdvance(s_fwPassed);
             bool done = !s_fw;
             this->resetLevel();
-            if (done) FLAlertLayer::create("Frame Windows", s_fwSummary, "OK")->show();
+            if (done && s_armed == 2) {
+                auto msg = fmt::format("Analysis done - playback starting ({} clicks)", s_fwResults.size());
+                Notification::create(msg, NotificationIcon::Success)->show();
+            } else if (done) FLAlertLayer::create("Frame Windows", s_fwSummary, "OK")->show();
             return;
         }
         if (s_fwShow && m_player1) {
-            auto text = fmt::format("{}{}f", s_fwShow, s_fwShow >= 20 ? "+" : "");
+            auto color = fwColor(s_fwShow);
+            auto col = ccc4f(color.r / 255.f, color.g / 255.f, color.b / 255.f, 1.f);
+            auto ring = CCDrawNode::create();
+            for (int i = 0; i < 24; i++) {
+                float t = i * 0.2618f, u = t + 0.2618f;
+                ring->drawSegment({ std::cos(t) * 22.f, std::sin(t) * 22.f },
+                    { std::cos(u) * 22.f, std::sin(u) * 22.f }, 1.2f, col);
+            }
+            ring->setPosition(m_player1->getPosition());
+            ring->setScale(0.5f);
+            ring->runAction(CCSequence::create(CCEaseExponentialOut::create(CCScaleTo::create(0.5f, 1.f)),
+                CCDelayTime::create(0.8f), CCCallFunc::create(ring, callfunc_selector(CCNode::removeFromParent)), nullptr));
+            m_objectLayer->addChild(ring, 100);
+            auto text = fmt::format("{}{}", s_fwShow, s_fwShow >= 20 ? "+" : "");
             auto tag = CCLabelBMFont::create(text.c_str(), "bigFont.fnt");
-            tag->setScale(0.45f);
-            tag->setColor(s_fwShow <= 2 ? ccColor3B{255, 70, 70}
-                : s_fwShow <= 5 ? ccColor3B{255, 220, 60} : ccColor3B{90, 255, 120});
-            tag->setPosition(m_player1->getPosition() + ccp(0.f, 35.f));
-            m_objectLayer->addChild(tag, 100);
-            tag->runAction(CCSequence::create(CCDelayTime::create(0.8f), CCFadeOut::create(0.4f),
+            tag->setScale(0.55f);
+            tag->setColor(color);
+            tag->setPosition(m_player1->getPosition() + ccp(34.f, 14.f));
+            m_objectLayer->addChild(tag, 101);
+            tag->runAction(CCSequence::create(CCDelayTime::create(1.2f), CCFadeOut::create(0.4f),
                 CCCallFunc::create(tag, callfunc_selector(CCNode::removeFromParent)), nullptr));
+            m_fields->seen[std::min(s_fwShow, 11)]++;
+            m_fields->lastWindow = s_fwShow;
             s_fwShow = 0;
         }
         auto f = m_fields.self();
@@ -731,6 +763,18 @@ class $modify(GavenPlayLayer, PlayLayer) {
             this->addChild(f->hud, 1000);
             f->flash = CCLayerColor::create(ccc4(255, 0, 0, 0), size.width, size.height);
             this->addChild(f->flash, 999);
+            auto make = [this](float x, float y, float scale) {
+                auto label = CCLabelBMFont::create("", "bigFont.fnt");
+                label->setScale(scale);
+                label->setAnchorPoint({ 0.f, 0.5f });
+                label->setPosition({ x, y });
+                this->addChild(label, 1003);
+                return label;
+            };
+            for (int i = 0; i < 10; i++) f->rows[i] = make(6.f, size.height - 28.f - i * 11.f, 0.3f);
+            f->ms = make(6.f, size.height - 142.f, 0.28f);
+            f->progress = make(size.width / 2, size.height - 30.f, 0.4f);
+            f->progress->setAnchorPoint({ 0.5f, 0.5f });
             auto layer = [this](ccColor4B c, float w, float h, float x, float y, int z) {
                 auto node = CCLayerColor::create(c, w, h);
                 node->setPosition({ x, y });
@@ -830,6 +874,32 @@ class $modify(GavenPlayLayer, PlayLayer) {
             f->hidden = hide;
         }
         if (on("no-rotation") && m_player1) m_player1->setRotation(0.f);
+
+        bool overview = s_bot == 2 && !s_fw && !s_fwResults.empty();
+        for (int i = 0; i < 10; i++) {
+            f->rows[i]->setVisible(overview);
+            if (!overview) continue;
+            int n = 10 - i; // top row is 11+, then 9-10, 8 ... 1
+            std::string name = i == 0 ? "11+" : i == 1 ? "9-10" : std::to_string(n);
+            int count = i == 0 ? f->seen[11] : i == 1 ? f->seen[9] + f->seen[10] : f->seen[n];
+            auto row = fmt::format("{}:   {}", name, count);
+            f->rows[i]->setString(row.c_str());
+            f->rows[i]->setColor(fwColor(i == 0 ? 11 : n));
+        }
+        f->ms->setVisible(overview && f->lastWindow);
+        if (f->lastWindow) {
+            auto info = fmt::format("{:.2f}ms  {}Hz", f->lastWindow * 1000.f / 240.f, 240 / f->lastWindow);
+            f->ms->setString(info.c_str());
+        }
+        f->hud->setPositionX(overview ? 75.f : 5.f);
+        f->progress->setVisible(s_fw);
+        if (s_fw) {
+            int done = std::max(s_fwClick, 0), count = static_cast<int>(s_fwPresses.size());
+            int eta = done ? static_cast<int>((f->time - s_fwStart) / done * (count - done)) : 0;
+            auto line = done ? fmt::format("Analysis {}/{} - ETA {}s", done, count, eta)
+                : std::string("Checking the replay...");
+            f->progress->setString(line.c_str());
+        }
 
         f->night->setVisible(on("night"));
         f->top->setVisible(on("cinema"));
@@ -1049,7 +1119,7 @@ class $modify(PlayerObject) {
 
 class $modify(CCScheduler) {
     void update(float dt) {
-        if (PlayLayer::get()) dt *= static_cast<float>(speed());
+        if (PlayLayer::get()) dt *= s_fw ? 4.f : static_cast<float>(speed()); // time-lapse analysis
         CCScheduler::update(dt);
     }
 };
