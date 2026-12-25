@@ -127,7 +127,14 @@ static void fwAdvance(bool passed) {
 }
 namespace fs = std::filesystem;
 static bool s_picked = false; // a macro chosen from the list
-static fs::path macroDir() { return Mod::get()->getSaveDir() / "macros"; }
+// Geode paths are not std paths, so convert them explicitly
+static fs::path toStd(auto const& p) {
+    if constexpr (requires { p.toStdPath(); }) return p.toStdPath();
+    else if constexpr (requires { p.string(); }) return fs::path(std::string(p.string()));
+    else return p;
+}
+static fs::path saveDir() { return toStd(Mod::get()->getSaveDir()); }
+static fs::path macroDir() { return saveDir() / "macros"; }
 
 // reads GDR2 (.gdr2). mode 0: numbers as varints, mode 1: raw float/double
 static bool parseGdr2(std::string const& d, int mode, std::vector<MacroInput>& out) {
@@ -208,7 +215,7 @@ static std::vector<fs::path> allMacros() {
     std::vector<fs::path> roots;
     roots.push_back(macroDir());
     // Eclipse's save folder sits next to this mod's save folder
-    fs::path mine = Mod::get()->getSaveDir();
+    fs::path mine = saveDir();
     roots.push_back(mine.parent_path() / "eclipse.eclipse-menu");
     for (auto& dir : roots) {
         for (fs::recursive_directory_iterator it(dir, error), end; !error && it != end; it.increment(error)) {
