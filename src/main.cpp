@@ -8,6 +8,9 @@
 #include <Geode/modify/PlayerObject.hpp>
 #include <Geode/ui/GeodeUI.hpp>
 #include <ctime>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <sstream>
 #include <vector>
 #include <deque>
@@ -49,6 +52,183 @@ static void loadMacro(int level) {
     s_macroLevel = level;
     MacroInput i;
     while (in >> i.tick >> i.down >> i.button >> i.p1) s_macro.push_back(i);
+}
+// frame windows: retry each press earlier and later with the bot
+static bool s_fw = false, s_fwRequest = false, s_fwDead = false, s_fwPassed = false;
+static std::vector<MacroInput> s_fwBase;
+static std::vector<std::pair<int, int>> s_fwResults; // tick, frames
+static std::vector<size_t> s_fwPresses;
+static int s_fwClick = -1, s_fwDir = -1, s_fwShift = 1, s_fwGood = 1, s_fwTarget = 0, s_fwShow = 0;
+static std::string s_fwSummary = "Nothing measured yet.";
+
+// sets up the next trial that fits between the clicks around it
+static void fwNext() {
+    while (s_fwClick < static_cast<int>(s_fwPresses.size())) {
+        size_t i = s_fwPresses[s_fwClick];
+        int tick = s_fwBase[i].tick + s_fwDir * s_fwShift;
+        bool fits = tick > (i ? s_fwBase[i - 1].tick : 0)
+            && (i + 1 >= s_fwBase.size() || tick < s_fwBase[i + 1].tick);
+        if (fits && s_fwGood < 20) {
+            s_macro = s_fwBase;
+            s_macro[i].tick = tick;
+            bool more = s_fwClick + 2 < static_cast<int>(s_fwPresses.size());
+            s_fwTarget = more ? s_fwBase[s_fwPresses[s_fwClick + 2]].tick + 1 : s_fwBase[i].tick + 60;
+            return;
+        }
+        if (s_fwDir < 0 && s_fwGood < 20) {
+            s_fwDir = 1;
+            s_fwShift = 1;
+        } else {
+            s_fwResults.push_back({ s_fwBase[i].tick, s_fwGood });
+            s_fwClick++;
+            s_fwDir = -1;
+            s_fwShift = s_fwGood = 1;
+        }
+    }
+    // finished
+    int counts[7] = {}, tightest = 20;
+    float total = 0.f;
+    for (auto& res : s_fwResults) {
+        counts[std::min(res.second, 6)]++;
+        tightest = std::min(tightest, res.second);
+        total += res.second;
+    }
+    s_fwSummary = fmt::format("Inputs: {}\nTightest: {}f\nAverage: {:.1f}f\n", s_fwResults.size(),
+        tightest, total / std::max<size_t>(1, s_fwResults.size()));
+    for (int n = 1; n <= 6; n++)
+        if (counts[n]) s_fwSummary += fmt::format("{}{}f: {}\n", n, n == 6 ? "+" : "", counts[n]);
+    s_macro = s_fwBase;
+    s_fw = false;
+    s_bot = s_armed = 0;
+}
+static void fwAdvance(bool passed) {
+    s_fwDead = s_fwPassed = false;
+    if (s_fwClick < 0) { // first run checks that the replay works unchanged
+        if (!passed) {
+            s_fwSummary = "The replay died, so nothing was measured.\nRecord the run again.";
+            s_fw = false;
+            s_bot = s_armed = 0;
+            return;
+        }
+        s_fwClick = 0;
+    } else if (passed) {
+        s_fwGood++;
+        s_fwShift++;
+    } else if (s_fwDir < 0) {
+        s_fwDir = 1;
+        s_fwShift = 1;
+    } else {
+        s_fwResults.push_back({ s_fwBase[s_fwPresses[s_fwClick]].tick, s_fwGood });
+        s_fwClick++;
+        s_fwDir = -1;
+        s_fwShift = s_fwGood = 1;
+    }
+    fwNext();
+}
+namespace fs = std::filesystem;
+static bool s_picked = false; // a macro chosen from the list
+static fs::path macroDir() { return Mod::get()->getSaveDir() / "macros"; }
+
+// reads GDR2 (.gdr2). mode 0: numbers as varints, mode 1: raw float/double
+static bool parseGdr2(std::string const& d, int mode, std::vector<MacroInput>& out) {
+    size_t at = 3;
+    bool ok = d.size() > 3 && d.compare(0, 3, "GDR") == 0;
+    auto byte = [&]() -> uint8_t {
+        if (at >= d.size()) { ok = false; return 0; }
+        return d[at++];
+    };
+    auto num = [&] {
+        uint64_t v = 0;
+        for (int shift = 0; shift < 64; shift += 7) {
+            auto b = byte();
+            v |= static_cast<uint64_t>(b & 127) << shift;
+            if (!(b & 128)) break;
+        }
+        return v;
+    };
+    auto text = [&] { std::string t; while (auto c = byte()) t += static_cast<char>(c); return t; };
+    auto skip = [&](uint64_t n) { if (n > d.size() - std::min(at, d.size())) ok = false; else at += n; };
+    if (!ok) return false;
+    num();
+    auto tag = text();
+    text(); text();
+    double fps = 0;
+    if (mode == 0) { num(); num(); fps = num(); }
+    else {
+        skip(4); num();
+        uint64_t le = 0, be = 0;
+        for (int i = 0; i < 8; i++) {
+            uint64_t b = byte();
+            le |= b << (8 * i);
+            be = be << 8 | b;
+        }
+        std::memcpy(&fps, &le, 8);
+        if (fps != 240.0) std::memcpy(&fps, &be, 8);
+    }
+    if (fps != 240.0) return false;
+    num(); num(); byte();
+    bool platformer = byte();
+    text(); num(); num(); text();
+    skip(num());
+    for (auto n = num(); n && ok; n--) num();
+    auto total = num(), first = num();
+    out.clear();
+    int frame = 0;
+    for (uint64_t i = 0; i < total && ok; i++) {
+        if (i == first) frame = 0;
+        auto v = num();
+        frame += static_cast<int>(v >> (platformer ? 3 : 1));
+        int button = platformer ? static_cast<int>((v >> 1) & 3) : 1;
+        out.push_back({ frame, (v & 1) != 0, button, i < first });
+        if (!tag.empty()) skip(num());
+    }
+    std::stable_sort(out.begin(), out.end(), [](auto& a, auto& b) { return a.tick < b.tick; });
+    return ok && at == d.size() && !out.empty();
+}
+static bool importMacro(fs::path const& path) {
+    std::ifstream file(path, std::ios::binary);
+    std::string data{ std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>() };
+    std::vector<MacroInput> found;
+    if (path.extension() == ".gdr2") {
+        if (!parseGdr2(data, 1, found) && !parseGdr2(data, 0, found)) return false;
+    } else {
+        std::istringstream in(data);
+        MacroInput i;
+        while (in >> i.tick >> i.down >> i.button >> i.p1) found.push_back(i);
+    }
+    if (found.empty()) return false;
+    s_macro = found;
+    s_picked = true;
+    s_fwResults.clear();
+    return true;
+}
+static std::vector<fs::path> allMacros() {
+    std::vector<fs::path> found;
+    std::error_code error;
+    for (auto& dir : { macroDir(), dirs::getModsSaveDir() / "eclipse.eclipse-menu" }) {
+        for (fs::recursive_directory_iterator it(dir, error), end; !error && it != end; it.increment(error)) {
+            auto ext = it->path().extension();
+            if (ext == ".gmm" || ext == ".gdr2") found.push_back(it->path());
+        }
+        error.clear();
+    }
+    return found;
+}
+static void exportMacro() {
+    if (s_macro.empty()) {
+        FLAlertLayer::create("Macros", "Record a run first.", "OK")->show();
+        return;
+    }
+    std::error_code error;
+    fs::create_directories(macroDir(), error);
+    auto play = PlayLayer::get();
+    std::string base = "level-" + std::to_string(play ? play->m_level->m_levelID.value() : s_macroLevel);
+    int n = 1;
+    while (fs::exists(macroDir() / fmt::format("{} #{}.gmm", base, n), error)) n++;
+    auto name = fmt::format("{} #{}", base, n);
+    std::ofstream out(macroDir() / (name + ".gmm"));
+    for (auto& i : s_macro) out << i.tick << ' ' << i.down << ' ' << i.button << ' ' << i.p1 << ' ';
+    FLAlertLayer::create("Macros", out ? "Saved " + name : std::string("Could not save."), "OK")->show();
 }
 static bool cheating() { return s_bot == 2 || on("noclip") || on("jump-hack") || on("auto-click")
     || on("no-rotation") || on("hide-player") || speed() != 1.0 || on("safe-mode"); }
@@ -94,7 +274,7 @@ static constexpr Feature FEATURES[] = {
     {"hud-speed", "Speed Label", 2},
 };
 static constexpr int COUNT = sizeof(FEATURES) / sizeof(Feature);
-static constexpr char const* TABS[] = { "Player", "Visual", "Labels", "Speed", "Fun", "Theme", "Bot" };
+static constexpr char const* TABS[] = { "Player", "Visual", "Labels", "Speed", "Fun", "Theme", "Bot", "Windows" };
 static constexpr double SPEEDS[] = { 0.1, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0 };
 static const ccColor3B COLORS[] = { {0,200,255}, {255,70,90}, {90,255,120}, {200,110,255}, {255,160,40}, {255,110,200} };
 static constexpr char const* COLOR_NAMES[] = { "Blue", "Red", "Green", "Purple", "Orange", "Pink" };
@@ -103,14 +283,74 @@ static ccColor3B accent() {
     return COLORS[std::clamp<int>(Mod::get()->getSavedValue<int>("theme"), 0, 5)];
 }
 
+class MacroList : public Popup {
+protected:
+    std::vector<fs::path> m_files;
+    CCMenu* m_list = nullptr;
+    int m_page = 0;
+
+    CCMenuItemSpriteExtra* add(std::string const& text, int width, CCPoint pos, int tag, SEL_MenuHandler call) {
+        auto item = CCMenuItemSpriteExtra::create(ButtonSprite::create(text.c_str(), width, true,
+            "bigFont.fnt", "GJ_button_04.png", 26.f, 0.5f), this, call);
+        item->setPosition(pos);
+        item->setTag(tag);
+        m_list->addChild(item);
+        return item;
+    }
+    bool init() {
+        if (!Popup::init(300.f, 270.f, "GJ_square05.png")) return false;
+        this->setTitle("Import Macro");
+        m_files = allMacros();
+        m_list = CCMenu::create();
+        m_list->setPosition({ 0.f, 0.f });
+        m_mainLayer->addChild(m_list);
+        fill();
+        return true;
+    }
+    void fill() {
+        m_list->removeAllChildren();
+        int count = static_cast<int>(m_files.size());
+        for (int i = m_page * 6; i < count && i < m_page * 6 + 6; i++) {
+            auto& file = m_files[i];
+            auto name = file.stem().string() + (file.extension() == ".gdr2" ? " (Eclipse)" : "");
+            add(name, 230, { 150.f, 210.f - (i % 6) * 29.f }, i, menu_selector(MacroList::onPick));
+        }
+        if (!count) add("No macros yet", 200, { 150.f, 140.f }, -1, menu_selector(MacroList::onPick));
+        if (m_page > 0) add("<", 40, { 100.f, 25.f }, -1, menu_selector(MacroList::onPage));
+        if ((m_page + 1) * 6 < count) add(">", 40, { 200.f, 25.f }, 1, menu_selector(MacroList::onPage));
+    }
+    void onPage(CCObject* s) {
+        m_page += static_cast<CCNode*>(s)->getTag();
+        // wait a frame so the tapped button is not deleted while in use
+        this->scheduleOnce(schedule_selector(MacroList::refill), 0.f);
+    }
+    void refill(float) { fill(); }
+    void onPick(CCObject* s) {
+        int i = static_cast<CCNode*>(s)->getTag();
+        if (i < 0) return;
+        bool ok = importMacro(m_files[i]);
+        FLAlertLayer::create("Macros", ok ? "Loaded! Tap Measure or Play, then restart."
+            : "Could not read that macro (240 TPS only).", "OK")->show();
+    }
+public:
+    static MacroList* create() {
+        auto ret = new MacroList();
+        if (ret->init()) { ret->autorelease(); return ret; }
+        delete ret;
+        return nullptr;
+    }
+};
+
 class GavenPopup : public Popup {
 protected:
-    CCNode* m_pages[7] = {};
+    CCNode* m_pages[8] = {};
     CCLabelBMFont* m_botText = nullptr;
-    CCMenu* m_menus[7] = {};
-    CCMenuItemSpriteExtra* m_tabs[7] = {};
+    CCMenu* m_menus[8] = {};
+    CCMenuItemSpriteExtra* m_tabs[8] = {};
     CCLabelBMFont* m_count = nullptr;
     CCLayerColor* m_side = nullptr;
+    CCLayerColor* m_marker = nullptr;
+    CCLayerColor* m_line = nullptr;
     CCLabelBMFont* m_speedText = nullptr;
 
     static ButtonSprite* sprite(char const* text, int width, bool active) {
@@ -129,6 +369,14 @@ protected:
     bool init() {
         if (!Popup::init(420.f, 270.f, "GJ_square05.png")) return false;
         this->setTitle("GAVEN MENU");
+        m_line = CCLayerColor::create(ccc4(255, 255, 255, 255), 230.f, 2.f);
+        m_line->setPosition({ 95.f, 232.f });
+        m_line->runAction(CCRepeatForever::create(CCSequence::create(
+            CCFadeTo::create(0.8f, 70), CCFadeTo::create(0.8f, 255), nullptr)));
+        m_mainLayer->addChild(m_line);
+        m_marker = CCLayerColor::create(ccc4(255, 255, 255, 255), 5.f, 22.f);
+        m_marker->setPosition({ 12.f, 201.f });
+        m_mainLayer->addChild(m_marker);
         auto logo = createModLogo(Mod::get());
         logo->setScale(30.f / logo->getContentSize().width);
         logo->setPosition({ 100.f, 248.f });
@@ -138,8 +386,8 @@ protected:
         m_side->setPosition({ 10.f, 12.f });
         m_mainLayer->addChild(m_side, -1);
 
-        for (int t = 0; t < 7; t++) {
-            m_tabs[t] = button(m_buttonMenu, TABS[t], 80, { 60.f, 212.f - t * 31.f },
+        for (int t = 0; t < 8; t++) {
+            m_tabs[t] = button(m_buttonMenu, TABS[t], 80, { 60.f, 212.f - t * 27.f },
                 t, menu_selector(GavenPopup::onTab));
             m_pages[t] = CCNode::create();
             m_mainLayer->addChild(m_pages[t]);
@@ -213,8 +461,29 @@ protected:
         help->setPosition({ 260.f, 90.f });
         m_pages[6]->addChild(help);
 
+        static constexpr char const* FW[] = { "Measure", "Stop", "Results" };
+        for (int i = 0; i < 3; i++) {
+            button(m_menus[7], FW[i], 80, { 170.f + i * 90.f, 170.f },
+                i, menu_selector(GavenPopup::onWindows));
+        }
+        auto info = CCLabelBMFont::create(
+            "1. Record a run in the Bot tab\n2. Tap Measure, then restart\n3. Wait for the results\n"
+            "Then Play in the Bot tab\nto see each window", "bigFont.fnt");
+        info->setScale(0.38f);
+        info->setPosition({ 260.f, 95.f });
+        m_pages[7]->addChild(info);
+
+        button(m_menus[6], "Save Macro", 120, { 260.f, 45.f }, 0, menu_selector(GavenPopup::onSave));
+        button(m_menus[7], "Import Macro", 150, { 260.f, 45.f }, 0, menu_selector(GavenPopup::onImport));
+
         button(m_buttonMenu, "All Off", 70, { 375.f, 24.f }, 0, menu_selector(GavenPopup::onReset));
 
+        for (int t = 0; t < 8; t++) { // tabs fly in one by one
+            auto home = m_tabs[t]->getPosition();
+            m_tabs[t]->setPosition({ home.x - 120.f, home.y });
+            m_tabs[t]->runAction(CCSequence::create(CCDelayTime::create(t * 0.04f),
+                CCEaseBackOut::create(CCMoveTo::create(0.3f, home)), nullptr));
+        }
         refresh();
         showTab(0);
         return true;
@@ -224,6 +493,8 @@ protected:
         auto text = fmt::format("Speed: {:.2f}x", speed());
         m_speedText->setString(text.c_str());
         m_side->setColor(accent());
+        m_marker->setColor(accent());
+        m_line->setColor(accent());
         int active = 0;
         for (auto& f : FEATURES) if (on(f.key)) active++;
         auto count = fmt::format("{} mods on", active);
@@ -239,10 +510,13 @@ protected:
         }
     }
     void showTab(int tab) {
+        m_marker->stopAllActions();
+        m_marker->runAction(CCEaseExponentialOut::create(
+            CCMoveTo::create(0.3f, { 12.f, 201.f - tab * 27.f })));
         m_pages[tab]->stopAllActions();
         m_pages[tab]->setPosition({ 30.f, 0.f });
         m_pages[tab]->runAction(CCEaseExponentialOut::create(CCMoveTo::create(0.3f, { 0.f, 0.f })));
-        for (int t = 0; t < 7; t++) {
+        for (int t = 0; t < 8; t++) {
             m_pages[t]->setVisible(t == tab);
             m_tabs[t]->setNormalImage(sprite(TABS[t], 80, t == tab));
             m_tabs[t]->updateSprite();
@@ -252,8 +526,15 @@ protected:
     void onTab(CCObject* s) { showTab(static_cast<CCNode*>(s)->getTag()); }
     void onToggle(CCObject* s) {
         auto toggle = static_cast<CCMenuItemToggler*>(s);
-        put(FEATURES[toggle->getTag()].key, !toggle->isToggled());
+        bool now = !toggle->isToggled();
+        put(FEATURES[toggle->getTag()].key, now);
         refresh();
+        auto note = fmt::format("{}: {}", FEATURES[toggle->getTag()].name, now ? "ON" : "OFF");
+        m_count->setString(note.c_str());
+        m_count->setColor(now ? ccColor3B{90, 255, 120} : ccColor3B{255, 90, 90});
+        m_count->stopAllActions();
+        m_count->setScale(1.4f);
+        m_count->runAction(CCEaseBackOut::create(CCScaleTo::create(0.3f, 1.f)));
     }
     void onPreset(CCObject* s) { setSpeed(SPEEDS[static_cast<CCNode*>(s)->getTag()]); refresh(); }
     void onStep(CCObject* s) { setSpeed(speed() + 0.05 * static_cast<CCNode*>(s)->getTag()); refresh(); }
@@ -262,6 +543,19 @@ protected:
         if (s_armed == 0) s_bot = 0;
         refresh();
     }
+    void onWindows(CCObject* s) {
+        int tag = static_cast<CCNode*>(s)->getTag();
+        if (tag == 0) s_fwRequest = true;
+        if (tag == 1) {
+            if (s_fw) s_macro = s_fwBase;
+            s_fw = s_fwRequest = false;
+            s_bot = s_armed = 0;
+        }
+        if (tag == 2) FLAlertLayer::create("Frame Windows", s_fwSummary, "OK")->show();
+        else this->onClose(nullptr);
+    }
+    void onSave(CCObject*) { exportMacro(); }
+    void onImport(CCObject*) { MacroList::create()->show(); }
     void onColor(CCObject* s) {
         Mod::get()->setSavedValue<int>("theme", static_cast<CCNode*>(s)->getTag());
         refresh();
@@ -338,7 +632,28 @@ class $modify(GavenPlayLayer, PlayLayer) {
     };
 
     void resetLevel() {
-        s_bot = m_isPracticeMode ? 0 : s_armed;
+        if (s_fwRequest && !m_isPracticeMode) {
+            s_fwRequest = false;
+            if (!s_picked) loadMacro(m_level->m_levelID.value());
+            s_fwBase = s_macro;
+            s_fwPresses.clear();
+            for (size_t i = 0; i < s_fwBase.size(); i++) {
+                auto& in = s_fwBase[i];
+                s_fwPresses.push_back(i);
+            }
+            if (s_fwPresses.empty()) s_fwSummary = "Record a run of this level first.";
+            else {
+                s_fw = true;
+                s_armed = 2;
+                s_fwResults.clear();
+                s_fwClick = -1;
+                s_fwDir = -1;
+                s_fwShift = s_fwGood = 1;
+                s_fwTarget = s_fwBase.back().tick + 60;
+            }
+        }
+        s_fwDead = s_fwPassed = false;
+        s_bot = m_isPracticeMode && s_armed != 1 ? 0 : s_armed;
         m_fields->cheated = cheating();
         m_fields->attempts++;
         m_fields->frames = m_fields->hits = 0;
@@ -353,14 +668,38 @@ class $modify(GavenPlayLayer, PlayLayer) {
         s_tick = 0;
         s_next = 0;
         int level = m_level->m_levelID.value();
+        if (s_picked) s_macroLevel = level;
         if (s_bot == 1) {
-            s_macro.clear();
+            int now = m_gameState.m_currentProgress; // 0, or the checkpoint
+            std::erase_if(s_macro, [&](auto& in) { return now == 0 || in.tick >= now || s_macroLevel != level; });
+            if (!s_macro.empty() && s_macro.back().down)
+                s_macro.push_back({ now, false, s_macro.back().button, s_macro.back().p1 });
+            s_picked = false;
             s_macroLevel = level;
         } else if (s_bot == 2 && (s_macro.empty() || s_macroLevel != level)) loadMacro(level);
     }
 
     void postUpdate(float dt) {
         PlayLayer::postUpdate(dt);
+        if (s_fw && (s_fwDead || s_fwPassed)) {
+            fwAdvance(s_fwPassed);
+            bool done = !s_fw;
+            this->resetLevel();
+            if (done) FLAlertLayer::create("Frame Windows", s_fwSummary, "OK")->show();
+            return;
+        }
+        if (s_fwShow && m_player1) {
+            auto text = fmt::format("{}{}f", s_fwShow, s_fwShow >= 20 ? "+" : "");
+            auto tag = CCLabelBMFont::create(text.c_str(), "bigFont.fnt");
+            tag->setScale(0.45f);
+            tag->setColor(s_fwShow <= 2 ? ccColor3B{255, 70, 70}
+                : s_fwShow <= 5 ? ccColor3B{255, 220, 60} : ccColor3B{90, 255, 120});
+            tag->setPosition(m_player1->getPosition() + ccp(0.f, 35.f));
+            m_objectLayer->addChild(tag, 100);
+            tag->runAction(CCSequence::create(CCDelayTime::create(0.8f), CCFadeOut::create(0.4f),
+                CCCallFunc::create(tag, callfunc_selector(CCNode::removeFromParent)), nullptr));
+            s_fwShow = 0;
+        }
         auto f = m_fields.self();
         if (cheating()) f->cheated = true;
         if (m_attemptLabel) m_attemptLabel->setVisible(!on("hide-attempts"));
@@ -578,12 +917,17 @@ class $modify(GavenPlayLayer, PlayLayer) {
             int secs = static_cast<int>(f->time);
             text += fmt::format("Session: {}:{:02}\n", secs / 60, secs % 60);
         }
+        if (s_fw) text += fmt::format("Measuring input {}/{}\n", s_fwClick + 1, s_fwPresses.size());
         if (s_bot) text += s_bot == 1 ? "Bot Recording\n" : "Bot Playing\n";
         if (f->cheated) text += "Safe Mode\n";
         f->hud->setString(text.c_str());
     }
 
     void destroyPlayer(PlayerObject* player, GameObject* object) {
+        if (s_fw && object != m_anticheatSpike) {
+            if (!s_fwPassed) s_fwDead = true;
+            return; // no death animation or saving during a trial
+        }
         bool tooMany = on("noclip-limit") && m_fields->frames > 120
             && m_fields->hits * 10 > m_fields->frames;
         if (object != m_anticheatSpike && on("noclip") && !tooMany) {
@@ -603,7 +947,20 @@ class $modify(GavenPlayLayer, PlayLayer) {
         m_isTestMode = testMode;
     }
 
+    void onQuit() {
+        if (s_fw) {
+            s_macro = s_fwBase;
+            s_fw = false;
+            s_bot = s_armed = 0;
+        }
+        PlayLayer::onQuit();
+    }
+
     void levelComplete() {
+        if (s_fw) {
+            if (!s_fwDead) s_fwPassed = true;
+            return;
+        }
         bool testMode = m_isTestMode;
         if (m_fields->cheated || cheating()) m_isTestMode = true;
         if (s_bot == 1) {
@@ -619,7 +976,7 @@ class $modify(GJBaseGameLayer) {
     void processCommands(float dt, bool isHalfTick, bool isLastTick) {
         bool playing = static_cast<GJBaseGameLayer*>(PlayLayer::get()) == this;
         if (playing) {
-            s_tick++;
+            s_tick = m_gameState.m_currentProgress;
             while (s_bot == 2 && s_next < s_macro.size() && s_macro[s_next].tick <= s_tick) {
                 auto in = s_macro[s_next++];
                 s_feeding = true;
@@ -632,13 +989,19 @@ class $modify(GJBaseGameLayer) {
             }
         }
         GJBaseGameLayer::processCommands(dt, isHalfTick, isLastTick);
-        if (playing) s_inTick = false;
+        if (playing) {
+            s_inTick = false;
+            if (s_fw && !s_fwDead && s_tick >= s_fwTarget) s_fwPassed = true;
+        }
     }
     void handleButton(bool down, int button, bool isPlayer1) {
         if (static_cast<GJBaseGameLayer*>(PlayLayer::get()) == this) {
             if (s_bot == 2 && !s_feeding) return;
-            if (s_bot == 1) s_macro.push_back({ s_inTick ? s_tick : s_tick + 1, down, button, isPlayer1 });
-            if (down && button == 1 && on("jump-hack")) {
+            if (s_bot == 1) s_macro.push_back({ m_gameState.m_currentProgress, down, button, isPlayer1 });
+            if (s_feeding && s_bot == 2 && !s_fw) {
+                for (auto& res : s_fwResults) if (res.first == s_macro[s_next - 1].tick) s_fwShow = res.second;
+            }
+            if (down && button == 1 && on("jump-hack") && !s_fw) {
                 if (m_player1) m_player1->m_isOnGround = true;
                 if (m_player2) m_player2->m_isOnGround = true;
             }
