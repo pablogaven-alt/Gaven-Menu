@@ -997,7 +997,7 @@ class $modify(GJBaseGameLayer) {
     void handleButton(bool down, int button, bool isPlayer1) {
         if (static_cast<GJBaseGameLayer*>(PlayLayer::get()) == this) {
             if (s_bot == 2 && !s_feeding) return;
-            if (s_bot == 1) s_macro.push_back({ m_gameState.m_currentProgress, down, button, isPlayer1 });
+            if (s_bot == 1) s_macro.push_back({ static_cast<int>(m_gameState.m_currentProgress), down, button, isPlayer1 });
             if (s_feeding && s_bot == 2 && !s_fw) {
                 for (auto& res : s_fwResults) if (res.first == s_macro[s_next - 1].tick) s_fwShow = res.second;
             }
