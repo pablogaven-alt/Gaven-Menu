@@ -661,6 +661,8 @@ class $modify(GavenPlayLayer, PlayLayer) {
         bool hidden = false;
         CCDrawNode* keyDraw = nullptr;
         CCLabelBMFont* keyCount = nullptr;
+        CCLabelBMFont* keyCps = nullptr;
+        int peak = 0;
         float press = 0.f;
         int lastClicks = 0;
         std::deque<std::pair<float, float>> bars; // start, end (-1 while held)
@@ -706,6 +708,7 @@ class $modify(GavenPlayLayer, PlayLayer) {
         m_fields->mile = 0;
         m_fields->bars.clear();
         m_fields->lastClicks = 0;
+        m_fields->peak = 0;
         for (int i = 0; i < 12; i++) m_fields->seen[i] = 0;
         m_fields->lastWindow = 0;
         m_fields->run = 0.f;
@@ -804,6 +807,8 @@ class $modify(GavenPlayLayer, PlayLayer) {
             this->addChild(f->keyDraw, 1003);
             f->keyCount = make(size.width - 32.f, 32.f, 0.4f);
             f->keyCount->setAnchorPoint({ 0.5f, 0.5f });
+            f->keyCps = make(size.width - 46.f, 8.f, 0.28f);
+            f->keyCps->setAnchorPoint({ 0.5f, 0.5f });
             auto layer = [this](ccColor4B c, float w, float h, float x, float y, int z) {
                 auto node = CCLayerColor::create(c, w, h);
                 node->setPosition({ x, y });
@@ -958,32 +963,61 @@ class $modify(GavenPlayLayer, PlayLayer) {
         f->press += ((s_held ? 1.f : 0.f) - f->press) * std::min(1.f, real * 18.f);
         while (!f->bars.empty() && f->bars.front().second >= 0.f && f->time - f->bars.front().second > 1.f)
             f->bars.pop_front();
+        f->keyCps->setVisible(on("keys"));
         if (on("keys")) {
-            float cx = size.width - 32.f, cy = 32.f;
-            auto base = accent();
-            auto tint = [&](float a) {
-                return ccc4f(base.r / 255.f * a, base.g / 255.f * a, base.b / 255.f * a, a);
+            float cx = size.width - 34.f, cy = 40.f;
+            auto paint = [](ccColor3B c, float a) {
+                return ccc4f(c.r / 255.f * a, c.g / 255.f * a, c.b / 255.f * a, a);
             };
             auto box = [&](float x, float y0, float y1, float half, ccColor4F fill, float width, ccColor4F edge) {
-                CCPoint v[] = { { x - half, y0 }, { x + half, y0 }, { x + half, y1 }, { x - half, y1 } };
-                f->keyDraw->drawPolygon(v, 4, fill, width, edge);
+                // rounded corners: four points around each corner
+                float round = std::min(half * 0.35f, (y1 - y0) * 0.4f);
+                if (round < 0.2f) return;
+                CCPoint v[16];
+                for (int i = 0; i < 16; i++) {
+                    int corner = i / 4;
+                    float a = (corner + (i % 4) / 3.f) * 1.5708f;
+                    float px = corner == 0 || corner == 3 ? x + half - round : x - half + round;
+                    float py = corner < 2 ? y1 - round : y0 + round;
+                    v[i] = { px + std::cos(a) * round, py + std::sin(a) * round };
+                }
+                f->keyDraw->drawPolygon(v, 16, fill, width, edge);
             };
+            auto live = s_held ? hue(f->time * 0.8f) : accent();
             for (auto& bar : f->bars) {
-                float top = std::min(58.f + (f->time - bar.first) * 120.f, 180.f);
-                float low = 58.f + (bar.second < 0.f ? 0.f : std::max(0.f, f->time - bar.second) * 120.f);
-                float fade = std::clamp(1.f - (low - 58.f) / 120.f, 0.f, 1.f);
-                if (top > low) box(cx, low, top, 9.f, tint(0.7f * fade), 0.8f, tint(fade));
+                auto color = hue(bar.first * 0.45f); // each tap gets its own color
+                float top = std::min(cy + 28.f + (f->time - bar.first) * 140.f, 210.f);
+                float low = cy + 28.f + (bar.second < 0.f ? 0.f : std::max(0.f, f->time - bar.second) * 140.f);
+                float fade = std::clamp(1.f - (low - cy - 28.f) / 140.f, 0.f, 1.f);
+                if (top > low) {
+                    box(cx, low - 2.f, top + 2.f, 13.f, paint(color, 0.2f * fade), 0.f, paint(color, 0.f));
+                    box(cx, low, top, 9.f, paint(color, 0.75f * fade), 0.8f, paint(color, fade));
+                }
                 float age = f->time - bar.first;
-                if (age < 0.35f) {
-                    float grow = 22.f + age * 60.f;
-                    box(cx, cy - grow, cy + grow, grow, tint(0.f), 1.2f, tint(1.f - age / 0.35f));
+                if (age < 0.4f) {
+                    float left = 1.f - age / 0.4f, grow = 22.f + age * 70.f;
+                    box(cx, cy - grow, cy + grow, grow, paint(color, 0.f), 1.5f * left, paint(color, left));
+                    for (int i = 0; i < 6; i++) { // a few sparks
+                        float angle = i * 1.0472f + bar.first * 3.f, far = 24.f + age * 120.f;
+                        f->keyDraw->drawDot({ cx + std::cos(angle) * far, cy + std::sin(angle) * far },
+                            2.8f * left, paint(color, left));
+                    }
                 }
             }
             float half = 22.f - 4.f * f->press;
-            box(cx, cy - half, cy + half, half, tint(0.15f + 0.75f * f->press), 1.5f, tint(1.f));
+            for (int i = 3; i >= 1; i--) { // soft glow
+                float wide = half + i * 3.f;
+                box(cx, cy - wide, cy + wide, wide, paint(live, (0.04f + 0.08f * f->press) / i), 0.f, paint(live, 0.f));
+            }
+            box(cx, cy - half, cy + half, half, paint(live, 0.15f + 0.75f * f->press), 1.8f, paint(live, 1.f));
             auto count = std::to_string(s_clicks);
+            f->keyCount->setPosition({ cx, cy });
             f->keyCount->setString(count.c_str());
-            f->keyCount->setScale(0.4f + 0.15f * f->press);
+            f->keyCount->setScale(0.4f + 0.18f * f->press);
+            f->peak = std::max(f->peak, static_cast<int>(s_recent.size()));
+            auto cps = fmt::format("{} CPS  max {}", s_recent.size(), f->peak);
+            f->keyCps->setString(cps.c_str());
+            f->keyCps->setColor(live);
         }
 
         f->trail->clear();
