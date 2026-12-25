@@ -1,3 +1,4 @@
+
 #include <Geode/Geode.hpp>
 #include <Geode/modify/CCScheduler.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
@@ -384,6 +385,7 @@ protected:
     CCLayerColor* m_side = nullptr;
     CCLayerColor* m_marker = nullptr;
     CCLayerColor* m_line = nullptr;
+    CCMenuItemSpriteExtra* m_styleButton = nullptr;
     CCLabelBMFont* m_speedText = nullptr;
 
     static ButtonSprite* sprite(char const* text, int width, bool active) {
@@ -509,6 +511,9 @@ protected:
         button(m_menus[6], "Save Macro", 120, { 260.f, 45.f }, 0, menu_selector(GavenPopup::onSave));
         button(m_menus[7], "Import Macro", 150, { 260.f, 45.f }, 0, menu_selector(GavenPopup::onImport));
 
+        m_styleButton = button(m_menus[1], "Keys", 170, { 260.f, 48.f },
+            0, menu_selector(GavenPopup::onStyle));
+
         button(m_buttonMenu, "All Off", 70, { 375.f, 24.f }, 0, menu_selector(GavenPopup::onReset));
 
         for (int t = 0; t < 8; t++) { // tabs fly in one by one
@@ -528,6 +533,10 @@ protected:
         m_side->setColor(accent());
         m_marker->setColor(accent());
         m_line->setColor(accent());
+        static constexpr char const* STYLES[] = { "Keys: Latest", "Keys: Version 2", "Keys: Version 1" };
+        int style = std::clamp<int>(Mod::get()->getSavedValue<int>("key-style"), 0, 2);
+        m_styleButton->setNormalImage(sprite(STYLES[style], 170, false));
+        m_styleButton->updateSprite();
         int active = 0;
         for (auto& f : FEATURES) if (on(f.key)) active++;
         auto count = fmt::format("{} mods on", active);
@@ -589,6 +598,11 @@ protected:
     }
     void onSave(CCObject*) { exportMacro(); }
     void onImport(CCObject*) { MacroList::create()->show(); }
+    void onStyle(CCObject*) {
+        int next = (Mod::get()->getSavedValue<int>("key-style") + 1) % 3;
+        Mod::get()->setSavedValue<int>("key-style", next);
+        refresh();
+    }
     void onColor(CCObject* s) {
         Mod::get()->setSavedValue<int>("theme", static_cast<CCNode*>(s)->getTag());
         refresh();
@@ -950,9 +964,15 @@ class $modify(GavenPlayLayer, PlayLayer) {
             float part = std::max(s_fwClick, 0) / static_cast<float>(s_fwPresses.size());
             f->bar->setContentSize({ size.width * part, 5.f });
         }
-        f->key->setVisible(false);
+        // key style: 0 = latest, 1 = version 2, 2 = version 1
+        int style = std::clamp<int>(Mod::get()->getSavedValue<int>("key-style"), 0, 2);
+        bool keys = on("keys");
+        f->key->setVisible(keys && style == 2);
+        f->key->setColor(s_held ? accent() : ccColor3B{255, 255, 255});
+        f->key->setOpacity(s_held ? 230 : 60);
+        f->keyCount->setVisible(keys && style != 2);
+        f->keyCps->setVisible(keys && style == 0);
         f->keyDraw->clear();
-        f->keyCount->setVisible(on("keys"));
         if (s_clicks != f->lastClicks) { // catches taps shorter than a frame
             if (!f->bars.empty() && f->bars.back().second < 0.f) f->bars.back().second = f->time;
             if (s_clicks > f->lastClicks) f->bars.push_back({ f->time, -1.f });
@@ -963,8 +983,35 @@ class $modify(GavenPlayLayer, PlayLayer) {
         f->press += ((s_held ? 1.f : 0.f) - f->press) * std::min(1.f, real * 18.f);
         while (!f->bars.empty() && f->bars.front().second >= 0.f && f->time - f->bars.front().second > 1.f)
             f->bars.pop_front();
-        f->keyCps->setVisible(on("keys"));
-        if (on("keys")) {
+        if (keys && style == 1) {
+            float cx = size.width - 32.f, cy = 32.f;
+            auto base = accent();
+            auto tint = [&](float a) {
+                return ccc4f(base.r / 255.f * a, base.g / 255.f * a, base.b / 255.f * a, a);
+            };
+            auto square = [&](float y0, float y1, float half, ccColor4F fill, float width, ccColor4F edge) {
+                CCPoint v[] = { { cx - half, y0 }, { cx + half, y0 }, { cx + half, y1 }, { cx - half, y1 } };
+                f->keyDraw->drawPolygon(v, 4, fill, width, edge);
+            };
+            for (auto& bar : f->bars) {
+                float top = std::min(58.f + (f->time - bar.first) * 120.f, 180.f);
+                float low = 58.f + (bar.second < 0.f ? 0.f : std::max(0.f, f->time - bar.second) * 120.f);
+                float fade = std::clamp(1.f - (low - 58.f) / 120.f, 0.f, 1.f);
+                if (top > low) square(low, top, 9.f, tint(0.7f * fade), 0.8f, tint(fade));
+                float age = f->time - bar.first;
+                if (age < 0.35f) {
+                    float grow = 22.f + age * 60.f;
+                    square(cy - grow, cy + grow, grow, tint(0.f), 1.2f, tint(1.f - age / 0.35f));
+                }
+            }
+            float half = 22.f - 4.f * f->press;
+            square(cy - half, cy + half, half, tint(0.15f + 0.75f * f->press), 1.5f, tint(1.f));
+            auto count = std::to_string(s_clicks);
+            f->keyCount->setPosition({ cx, cy });
+            f->keyCount->setString(count.c_str());
+            f->keyCount->setScale(0.4f + 0.15f * f->press);
+        }
+        if (keys && style == 0) {
             float cx = size.width - 34.f, cy = 40.f;
             auto paint = [](ccColor3B c, float a) {
                 return ccc4f(c.r / 255.f * a, c.g / 255.f * a, c.b / 255.f * a, a);
