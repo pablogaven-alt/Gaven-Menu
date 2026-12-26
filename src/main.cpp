@@ -1,4 +1,3 @@
-
 #include <Geode/Geode.hpp>
 #include <Geode/modify/CCScheduler.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
@@ -294,6 +293,7 @@ static constexpr Feature FEATURES[] = {
     {"accurate-percent", "Accurate %", 1},
     {"neon-bar", "Neon Progress", 1}, {"keys", "Key Overlay", 1}, {"cinema", "Cinema Bars", 1},
     {"night", "Night Tint", 1}, {"watermark", "Watermark", 1},
+    {"difficulty", "Difficulty Marker", 1},
     {"hud-deaths", "Deaths", 2}, {"rainbow-trail", "Rainbow Trail", 4},
     {"hud-fps", "FPS", 2}, {"hud-clock", "Clock", 2}, {"hud-attempts", "Attempts", 2},
     {"hud-percent", "Progress", 2}, {"hud-clicks", "Clicks", 2}, {"hud-accuracy", "Noclip Accuracy", 2},
@@ -657,6 +657,37 @@ class $modify(GavenPauseLayer, PauseLayer) {
     void onGaven(CCObject*) { GavenPopup::create()->show(); }
 };
 
+// some level numbers are protected values, others are plain numbers
+static int levelNumber(auto& v) {
+    if constexpr (requires { v.value(); }) return v.value();
+    else return static_cast<int>(v);
+}
+static std::pair<char const*, ccColor3B> levelDifficulty(GJGameLevel* level) {
+    int id = levelNumber(level->m_levelID);
+    bool official = id > 0 && id < 128;
+    if (levelNumber(level->m_autoLevel)) return { "Auto", {255, 190, 80} };
+    if (levelNumber(level->m_demon) > 0 && !official) {
+        switch (levelNumber(level->m_demonDifficulty)) {
+            case 3: return { "Easy Demon", {190, 120, 255} };
+            case 4: return { "Medium Demon", {255, 100, 220} };
+            case 5: return { "Insane Demon", {255, 70, 130} };
+            case 6: return { "Extreme Demon", {255, 40, 40} };
+            default: return { "Hard Demon", {255, 90, 90} };
+        }
+    }
+    int votes = levelNumber(level->m_ratings);
+    int stars = votes > 0 ? levelNumber(level->m_ratingsSum) / votes : levelNumber(level->m_difficulty);
+    switch (stars) {
+        case 1: return { "Easy", {90, 200, 255} };
+        case 2: return { "Normal", {90, 255, 120} };
+        case 3: return { "Hard", {255, 220, 60} };
+        case 4: return { "Harder", {255, 140, 40} };
+        case 5: return { "Insane", {255, 100, 200} };
+        case 6: return { "Demon", {255, 60, 60} };
+        default: return { "Unrated", {200, 200, 200} };
+    }
+}
+
 class $modify(GavenPlayLayer, PlayLayer) {
     struct Fields {
         bool cheated = false, hit = false;
@@ -673,6 +704,8 @@ class $modify(GavenPlayLayer, PlayLayer) {
         int mile = 0;
         float run = 0.f;
         bool hidden = false;
+        CCLabelBMFont* diff = nullptr;
+        CCSprite* face = nullptr;
         CCDrawNode* keyDraw = nullptr;
         CCLabelBMFont* keyCount = nullptr;
         CCLabelBMFont* keyCps = nullptr;
@@ -817,6 +850,26 @@ class $modify(GavenPlayLayer, PlayLayer) {
             f->ms = make(6.f, size.height - 142.f, 0.28f);
             f->progress = make(size.width / 2, size.height - 30.f, 0.4f);
             f->progress->setAnchorPoint({ 0.5f, 0.5f });
+            f->diff = make(6.f, size.height - 11.f, 0.45f);
+            auto rating = levelDifficulty(m_level);
+            f->diff->setString(rating.first);
+            f->diff->setColor(rating.second);
+            // the game's own difficulty faces, numbered 00 to 10
+            static constexpr char const* FACES[] = { "Unrated", "Easy", "Normal", "Hard", "Harder",
+                "Insane", "Hard Demon", "Easy Demon", "Medium Demon", "Insane Demon", "Extreme Demon" };
+            std::string_view name = rating.first;
+            std::string frame = "difficulty_auto_btn_001.png";
+            for (int i = 0; i < 11; i++) {
+                if (name == FACES[i]) frame = fmt::format("difficulty_{:02}_btn_001.png", i);
+            }
+            if (name == "Demon") frame = "difficulty_06_btn_001.png";
+            f->face = CCSprite::createWithSpriteFrameName(frame.c_str());
+            if (f->face) {
+                f->face->setScale(28.f / f->face->getContentSize().height);
+                f->face->setPosition({ 20.f, size.height - 18.f });
+                this->addChild(f->face, 1003);
+                f->diff->setPosition({ 38.f, size.height - 18.f });
+            }
             f->keyDraw = CCDrawNode::create();
             this->addChild(f->keyDraw, 1003);
             f->keyCount = make(size.width - 32.f, 32.f, 0.4f);
@@ -940,6 +993,13 @@ class $modify(GavenPlayLayer, PlayLayer) {
             f->ms->setString(info.c_str());
         }
         f->hud->setPositionX(overview ? 75.f : 5.f);
+        f->diff->setVisible(on("difficulty"));
+        if (f->face) f->face->setVisible(on("difficulty"));
+        float shift = on("difficulty") ? 18.f : 0.f;
+        for (int i = 0; i < 10; i++) f->rows[i]->setPositionY(size.height - 28.f - shift - i * 11.f);
+        f->ms->setPositionY(size.height - 142.f - shift);
+        // labels move down so they don't cover the marker
+        f->hud->setPositionY(size.height - (on("difficulty") ? 36.f : 5.f));
         f->progress->setVisible(s_fw);
         if (s_fw) {
             int done = std::max(s_fwClick, 0), count = static_cast<int>(s_fwPresses.size());
