@@ -3,7 +3,7 @@
   "gd": { "win": "2.2091", "android": "2.2091", "mac": "2.2091", "ios": "2.2091" },
   "id": "gaven.gaven-menu",
   "name": "Gaven Menu",
-  "version": "v1.0.0",
+  "version": "v2.0.0",
   "developer": "Gaven",
-  "description": "A simple mod menu with a built-in safe mode."
+  "description": "An all-in-one mod menu with search, stats, a bot and frame windows."
 }
