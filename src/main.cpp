@@ -295,6 +295,7 @@ static constexpr Feature FEATURES[] = {
     {"neon-bar", "Neon Progress", 1}, {"keys", "Key Overlay", 1}, {"cinema", "Cinema Bars", 1},
     {"night", "Night Tint", 1}, {"watermark", "Watermark", 1},
     {"difficulty", "Difficulty Marker", 1}, {"instant-respawn", "Instant Respawn", 0},
+    {"obj-hitbox", "Object Hitboxes", 1}, {"rainbow-wave", "Rainbow Wave", 4}, {"ring-death", "Ring Death Effect", 4},
     {"level-id", "Level ID", 8}, {"creator", "Creator Name", 8}, {"objects", "Object Count", 8},
     {"physics", "Physics Info", 8}, {"frametime", "Performance", 8},
     {"total-deaths", "Total Deaths", 8}, {"completions", "Completions", 8},
@@ -321,6 +322,15 @@ static constexpr char const* COLOR_NAMES[] = { "Blue", "Red", "Green", "Purple",
 static ccColor3B accent() {
     return COLORS[std::clamp<int>(Mod::get()->getSavedValue<int>("theme"), 0, 5)];
 }
+static ccColor3B shade(ccColor3B c, float k) {
+    return { static_cast<GLubyte>(c.r * k), static_cast<GLubyte>(c.g * k), static_cast<GLubyte>(c.b * k) };
+}
+static void paint(CCNode* node, ccColor3B color) { // colors a button's background
+    auto item = typeinfo_cast<CCMenuItemSpriteExtra*>(node);
+    if (!item) return;
+    auto face = typeinfo_cast<ButtonSprite*>(item->getNormalImage());
+    if (face && face->m_BGSprite) face->m_BGSprite->setColor(color);
+}
 
 class MacroList : public Popup {
 protected:
@@ -334,10 +344,12 @@ protected:
         item->setPosition(pos);
         item->setTag(tag);
         m_list->addChild(item);
+        paint(item, accent());
         return item;
     }
     bool init() {
-        if (!Popup::init(300.f, 270.f, "GJ_square05.png")) return false;
+        if (!Popup::init(300.f, 270.f, "square02b_001.png")) return false;
+        m_bgSprite->setColor(shade(accent(), 0.28f));
         this->setTitle("Import Macro");
         m_files = allMacros();
         m_list = CCMenu::create();
@@ -393,11 +405,12 @@ protected:
     CCLayerColor* m_marker = nullptr;
     CCLayerColor* m_line = nullptr;
     CCMenuItemSpriteExtra* m_styleButton = nullptr;
+    int m_current = 0;
     CCLabelBMFont* m_speedText = nullptr;
 
     static ButtonSprite* sprite(char const* text, int width, bool active) {
         return ButtonSprite::create(text, width, true, "bigFont.fnt",
-            active ? "GJ_button_01.png" : "GJ_button_04.png", 28.f, 0.55f);
+            "GJ_button_04.png", 28.f, 0.55f);
     }
     CCMenuItemSpriteExtra* button(CCMenu* menu, char const* text, int width,
                                   CCPoint pos, int tag, SEL_MenuHandler callback) {
@@ -409,8 +422,9 @@ protected:
     }
 
     bool init() {
-        if (!Popup::init(420.f, 270.f, "GJ_square05.png")) return false;
-        this->setTitle("GAVEN MENU");
+        if (!Popup::init(420.f, 270.f, "square02b_001.png")) return false;
+        m_bgSprite->setColor(shade(accent(), 0.28f));
+        this->setTitle("GAVEN MENU", "bigFont.fnt");
         m_line = CCLayerColor::create(ccc4(255, 255, 255, 255), 230.f, 2.f);
         m_line->setPosition({ 95.f, 232.f });
         m_line->runAction(CCRepeatForever::create(CCSequence::create(
@@ -485,8 +499,8 @@ protected:
         button(m_menus[3], "+0.05", 60, { 300.f, 45.f }, 1, menu_selector(GavenPopup::onStep));
 
         for (int i = 0; i < 6; i++) {
-            button(m_menus[5], COLOR_NAMES[i], 100, { 200.f + (i % 2) * 120.f, 180.f - (i / 2) * 42.f },
-                i, menu_selector(GavenPopup::onColor));
+            paint(button(m_menus[5], COLOR_NAMES[i], 100, { 200.f + (i % 2) * 120.f, 180.f - (i / 2) * 42.f },
+                i, menu_selector(GavenPopup::onColor)), COLORS[i]);
         }
         m_botText = CCLabelBMFont::create("", "goldFont.fnt");
         m_botText->setPosition({ 260.f, 200.f });
@@ -535,6 +549,7 @@ protected:
         }
         refresh();
         showTab(s_openTab);
+        colorButtons();
         return true;
     }
 
@@ -544,6 +559,8 @@ protected:
         m_side->setColor(accent());
         m_marker->setColor(accent());
         m_line->setColor(accent());
+        m_bgSprite->setColor(shade(accent(), 0.28f));
+        m_title->setColor(accent());
         static constexpr char const* STYLES[] = { "Keys: Latest", "Keys: Version 2", "Keys: Version 1" };
         int style = std::clamp<int>(Mod::get()->getSavedValue<int>("key-style"), 0, 2);
         m_styleButton->setNormalImage(sprite(STYLES[style], 170, false));
@@ -563,6 +580,7 @@ protected:
         }
     }
     void showTab(int tab) {
+        m_current = tab;
         m_marker->stopAllActions();
         m_marker->runAction(CCEaseExponentialOut::create(
             CCMoveTo::create(0.3f, { 12.f, 203.f - tab * 24.f })));
@@ -574,8 +592,17 @@ protected:
             m_tabs[t]->setNormalImage(sprite(TABS[t], 80, t == tab));
             m_tabs[t]->updateSprite();
         }
+        colorButtons();
     }
 
+    void colorButtons() {
+        for (int t = 0; t < 9; t++) {
+            if (t == 5) continue; // theme buttons keep their own colors
+            for (auto node : CCArrayExt<CCNode*>(m_menus[t]->getChildren())) paint(node, accent());
+        }
+        for (auto node : CCArrayExt<CCNode*>(m_buttonMenu->getChildren())) paint(node, shade(accent(), 0.6f));
+        paint(m_tabs[m_current], accent());
+    }
     void onTab(CCObject* s) { showTab(static_cast<CCNode*>(s)->getTag()); }
     void onToggle(CCObject* s) {
         auto toggle = static_cast<CCMenuItemToggler*>(s);
@@ -619,6 +646,7 @@ protected:
     void onColor(CCObject* s) {
         Mod::get()->setSavedValue<int>("theme", static_cast<CCNode*>(s)->getTag());
         refresh();
+        colorButtons();
     }
     void onReset(CCObject*) {
         for (auto& f : FEATURES) put(f.key, false);
@@ -638,10 +666,21 @@ public:
 
 class SearchPopup : public Popup {
 protected:
+    std::string m_query;
+    // not cached by on(), since these names are built at run time
+    static std::string starKey(int i) { return std::string("fav-") + FEATURES[i].key; }
+    static bool starred(int i) { return Mod::get()->getSavedValue<bool>(starKey(i)); }
+    void onStar(CCObject* s) {
+        int i = static_cast<CCNode*>(s)->getTag();
+        Mod::get()->setSavedValue<bool>(starKey(i), !starred(i));
+        this->scheduleOnce(schedule_selector(SearchPopup::redraw), 0.f);
+    }
+    void redraw(float) { fill(m_query); }
     CCMenu* m_list = nullptr;
     CCNode* m_names = nullptr;
     bool init() {
-        if (!Popup::init(300.f, 270.f, "GJ_square05.png")) return false;
+        if (!Popup::init(300.f, 270.f, "square02b_001.png")) return false;
+        m_bgSprite->setColor(shade(accent(), 0.28f));
         this->setTitle("Search Mods");
         auto input = TextInput::create(220.f, "Type a mod name");
         input->setPosition({ 150.f, 212.f });
@@ -660,10 +699,13 @@ protected:
         return text;
     }
     void fill(std::string const& query) {
+        m_query = std::string(query);
         m_list->removeAllChildren();
         m_names->removeAllChildren();
         int shown = 0;
-        for (int i = 0; i < COUNT && shown < 6; i++) {
+        for (int n = 0; n < COUNT * 2 && shown < 6; n++) {
+            int i = n % COUNT;
+            if (starred(i) != (n < COUNT)) continue;
             if (lower(FEATURES[i].name).find(lower(query)) == std::string::npos) continue;
             float y = 175.f - shown++ * 28.f;
             auto toggle = CCMenuItemToggler::createWithStandardSprites(
@@ -677,6 +719,12 @@ protected:
             label->setAnchorPoint({ 0.f, 0.5f });
             label->setPosition({ 68.f, y });
             m_names->addChild(label);
+            auto icon = CCSprite::createWithSpriteFrameName("GJ_starsIcon_001.png");
+            icon->setOpacity(n < COUNT ? 255 : 60);
+            auto star = CCMenuItemSpriteExtra::create(icon, this, menu_selector(SearchPopup::onStar));
+            star->setTag(i);
+            star->setPosition({ 275.f, y });
+            m_list->addChild(star);
         }
     }
     void onToggle(CCObject* s) {
@@ -701,6 +749,7 @@ protected:
         item->setPosition(pos);
         item->setTag(tag);
         m_cards->addChild(item);
+        paint(item, accent());
         return item;
     }
     void line(std::string const& text, CCPoint pos, float scale, ccColor3B color) {
@@ -711,8 +760,9 @@ protected:
         m_mainLayer->addChild(label);
     }
     bool init() {
-        if (!Popup::init(420.f, 280.f, "GJ_square05.png")) return false;
-        this->setTitle("GAVEN MENU");
+        if (!Popup::init(420.f, 280.f, "square02b_001.png")) return false;
+        m_bgSprite->setColor(shade(accent(), 0.28f));
+        this->setTitle("GAVEN MENU", "bigFont.fnt");
         line("v2.0.0  -  GEOMETRY DASH ENHANCEMENT SYSTEM", { 210.f, 236.f }, 0.3f, accent());
         m_cards = CCMenu::create();
         m_cards->setPosition({ 0.f, 0.f });
@@ -738,8 +788,15 @@ protected:
         auto older = Mod::get()->getSavedValue<std::string>("recent2");
         if (!recent.empty()) line("Recent: " + recent + (older.empty() ? "" : ", " + older),
             { 210.f, 52.f }, 0.3f, { 200, 200, 200 });
+        m_title->setColor(accent());
+        this->schedule(schedule_selector(HomePopup::recolor), 0.2f);
         line("STATUS: OPERATIONAL - ACTIVE", { 120.f, 22.f }, 0.3f, { 90, 255, 120 });
         return true;
+    }
+    void recolor(float) { // follows the theme while the home screen is open
+        m_bgSprite->setColor(shade(accent(), 0.28f));
+        m_title->setColor(accent());
+        for (auto node : CCArrayExt<CCNode*>(m_cards->getChildren())) paint(node, accent());
     }
     void onCard(CCObject* s) {
         s_openTab = static_cast<CCNode*>(s)->getTag();
@@ -1329,6 +1386,21 @@ class $modify(GavenPlayLayer, PlayLayer) {
             }
         }
 
+        if (on("obj-hitbox") && m_player1) { // only objects near you, to stay fast
+            float px = m_player1->getPositionX();
+            for (auto object : CCArrayExt<GameObject*>(m_objects)) {
+                float dx = object->getPositionX() - px;
+                if (dx < -250.f || dx > 500.f || object->m_objectType == GameObjectType::Decoration) continue;
+                auto box = object->getObjectRect();
+                CCPoint v[] = {
+                    { box.getMinX(), box.getMinY() }, { box.getMaxX(), box.getMinY() },
+                    { box.getMaxX(), box.getMaxY() }, { box.getMinX(), box.getMaxY() }
+                };
+                bool danger = object->m_objectType == GameObjectType::Hazard;
+                f->trail->drawPolygon(v, 4, ccc4f(0.f, 0.f, 0.f, 0.f), 0.5f,
+                    danger ? ccc4f(1.f, 0.2f, 0.2f, 1.f) : ccc4f(0.2f, 0.5f, 1.f, 1.f));
+            }
+        }
         if (on("hitbox") && m_player1) {
             auto box = m_player1->getObjectRect();
             CCPoint v[] = {
@@ -1497,6 +1569,7 @@ class $modify(GJBaseGameLayer) {
 class $modify(HardStreak) {
     void updateStroke(float dt) {
         if (on("no-trail")) { this->clear(); return; }
+        if (on("rainbow-wave")) this->setColor(hue(s_time * 0.6f));
         HardStreak::updateStroke(dt);
     }
 };
@@ -1510,6 +1583,25 @@ class $modify(PlayerObject) {
                 Mod::get()->getSavedValue<int>("total-deaths-count") + 1);
         }
         if (on("no-death-fx")) return;
+        if (on("ring-death") && play && this->getParent()) {
+            for (int ring = 0; ring < 3; ring++) {
+                auto node = CCDrawNode::create();
+                auto c = hue(s_time + ring * 0.33f);
+                auto col = ccc4f(c.r / 255.f, c.g / 255.f, c.b / 255.f, 1.f);
+                for (int i = 0; i < 20; i++) {
+                    float a = i * 0.314159f, b = a + 0.314159f;
+                    node->drawSegment({ std::cos(a) * 20.f, std::sin(a) * 20.f },
+                        { std::cos(b) * 20.f, std::sin(b) * 20.f }, 1.5f, col);
+                }
+                node->setPosition(this->getPosition());
+                node->setScale(0.2f);
+                node->runAction(CCSequence::create(
+                    CCEaseExponentialOut::create(CCScaleTo::create(0.5f, 2.f + ring)),
+                    CCCallFunc::create(node, callfunc_selector(CCNode::removeFromParent)), nullptr));
+                this->getParent()->addChild(node, 100);
+            }
+            return;
+        }
         PlayerObject::playDeathEffect();
     }
 };
