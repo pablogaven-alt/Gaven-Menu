@@ -332,6 +332,74 @@ static void paint(CCNode* node, ccColor3B color) { // colors a button's backgrou
     if (face && face->m_BGSprite) face->m_BGSprite->setColor(color);
 }
 
+// the neon outline and diamond from the icon
+static const ccColor3B EDGES[] = { {0,230,255}, {220,70,255}, {60,120,255}, {255,60,80},
+    {70,255,110}, {255,150,30}, {255,100,200}, {255,255,255}, {255,230,40} };
+static constexpr char const* EDGE_NAMES[] = { "Cyan", "Purple", "Blue", "Red", "Green",
+    "Orange", "Pink", "White", "Yellow" };
+static int edgeIndex(int which) {
+    return std::clamp<int>(Mod::get()->getSavedValue<int>(which ? "edge-2" : "edge-1", which), 0, 8);
+}
+
+class NeonFrame : public CCDrawNode {
+protected:
+    float m_w = 0.f, m_h = 0.f, m_time = 0.f;
+    void stroke(CCPoint a, CCPoint b) {
+        for (int i = 0; i < 10; i++) { // short pieces give a smooth gradient
+            auto from = a + (b - a) * (i / 10.f);
+            auto to = a + (b - a) * ((i + 1) / 10.f);
+            float mix = 0.5f + 0.5f * std::sin((from.x - from.y) * 0.012f + m_time * 2.f);
+            auto x = EDGES[edgeIndex(0)];
+            auto y = EDGES[edgeIndex(1)];
+            auto color = [&](float alpha) {
+                return ccc4f((x.r + (y.r - x.r) * mix) / 255.f * alpha,
+                    (x.g + (y.g - x.g) * mix) / 255.f * alpha,
+                    (x.b + (y.b - x.b) * mix) / 255.f * alpha, alpha);
+            };
+            float strength = m_faint ? 0.18f : 1.f;
+            if (!m_faint) this->drawSegment(from, to, 4.5f, color(0.18f)); // glow
+            this->drawSegment(from, to, 1.6f, color(strength));
+        }
+    }
+    bool m_faint = false;
+    void redraw() {
+        this->clear();
+        m_faint = false;
+        float inset = 4.f, round = 16.f;
+        CCPoint centers[] = { { m_w - inset - round, m_h - inset - round },
+            { inset + round, m_h - inset - round }, { inset + round, inset + round },
+            { m_w - inset - round, inset + round } };
+        CCPoint points[20];
+        for (int i = 0; i < 20; i++) { // five points around each rounded corner
+            float a = (i / 5 + (i % 5) / 4.f) * 1.5708f;
+            points[i] = centers[i / 5] + ccp(std::cos(a) * round, std::sin(a) * round);
+        }
+        for (int i = 0; i < 20; i++) this->stroke(points[i], points[(i + 1) % 20]);
+        m_faint = true;
+        float cx = m_w / 2.f, cy = m_h / 2.f, d = m_h * 0.42f;
+        CCPoint diamond[] = { { cx, cy + d }, { cx + d, cy }, { cx, cy - d }, { cx - d, cy } };
+        for (int i = 0; i < 4; i++) this->stroke(diamond[i], diamond[(i + 1) % 4]);
+    }
+public:
+    void update(float dt) override {
+        m_time += dt;
+        this->redraw();
+    }
+    static NeonFrame* create(float w, float h) {
+        auto ret = new NeonFrame();
+        if (ret->init()) {
+            ret->autorelease();
+            ret->m_w = w;
+            ret->m_h = h;
+            ret->redraw();
+            ret->scheduleUpdate();
+            return ret;
+        }
+        delete ret;
+        return nullptr;
+    }
+};
+
 class MacroList : public Popup {
 protected:
     std::vector<fs::path> m_files;
@@ -350,6 +418,7 @@ protected:
     bool init() {
         if (!Popup::init(300.f, 270.f, "square02b_001.png")) return false;
         m_bgSprite->setColor(shade(accent(), 0.28f));
+        m_mainLayer->addChild(NeonFrame::create(300.f, 270.f));
         this->setTitle("Import Macro");
         m_files = allMacros();
         m_list = CCMenu::create();
@@ -405,6 +474,7 @@ protected:
     CCLayerColor* m_marker = nullptr;
     CCLayerColor* m_line = nullptr;
     CCMenuItemSpriteExtra* m_styleButton = nullptr;
+    CCMenuItemSpriteExtra* m_edges[2] = {};
     int m_current = 0;
     CCLabelBMFont* m_speedText = nullptr;
 
@@ -424,6 +494,7 @@ protected:
     bool init() {
         if (!Popup::init(420.f, 270.f, "square02b_001.png")) return false;
         m_bgSprite->setColor(shade(accent(), 0.28f));
+        m_mainLayer->addChild(NeonFrame::create(420.f, 270.f));
         this->setTitle("GAVEN MENU", "bigFont.fnt");
         m_line = CCLayerColor::create(ccc4(255, 255, 255, 255), 230.f, 2.f);
         m_line->setPosition({ 95.f, 232.f });
@@ -499,7 +570,7 @@ protected:
         button(m_menus[3], "+0.05", 60, { 300.f, 45.f }, 1, menu_selector(GavenPopup::onStep));
 
         for (int i = 0; i < 6; i++) {
-            paint(button(m_menus[5], COLOR_NAMES[i], 100, { 200.f + (i % 2) * 120.f, 180.f - (i / 2) * 42.f },
+            paint(button(m_menus[5], COLOR_NAMES[i], 100, { 200.f + (i % 2) * 120.f, 195.f - (i / 2) * 34.f },
                 i, menu_selector(GavenPopup::onColor)), COLORS[i]);
         }
         m_botText = CCLabelBMFont::create("", "goldFont.fnt");
@@ -535,6 +606,11 @@ protected:
         m_styleButton = button(m_menus[1], "Keys", 170, { 260.f, 48.f },
             0, menu_selector(GavenPopup::onStyle));
 
+        for (int i = 0; i < 2; i++) {
+            m_edges[i] = button(m_menus[5], "Outline", 110, { 200.f + i * 120.f, 86.f },
+                i, menu_selector(GavenPopup::onEdge));
+        }
+
         button(m_buttonMenu, "All Off", 70, { 375.f, 24.f }, 0, menu_selector(GavenPopup::onReset));
 
         for (int t = 0; t < 9; t++) { // tabs fly in one by one
@@ -565,6 +641,12 @@ protected:
         int style = std::clamp<int>(Mod::get()->getSavedValue<int>("key-style"), 0, 2);
         m_styleButton->setNormalImage(sprite(STYLES[style], 170, false));
         m_styleButton->updateSprite();
+        for (int i = 0; i < 2; i++) {
+            auto text = fmt::format("{}: {}", i + 1, EDGE_NAMES[edgeIndex(i)]);
+            m_edges[i]->setNormalImage(sprite(text.c_str(), 110, false));
+            m_edges[i]->updateSprite();
+            paint(m_edges[i], EDGES[edgeIndex(i)]);
+        }
         int active = 0;
         for (auto& f : FEATURES) if (on(f.key)) active++;
         auto count = fmt::format("{} mods on", active);
@@ -643,6 +725,11 @@ protected:
         Mod::get()->setSavedValue<int>("key-style", next);
         refresh();
     }
+    void onEdge(CCObject* s) {
+        int which = static_cast<CCNode*>(s)->getTag();
+        Mod::get()->setSavedValue<int>(which ? "edge-2" : "edge-1", (edgeIndex(which) + 1) % 9);
+        refresh();
+    }
     void onColor(CCObject* s) {
         Mod::get()->setSavedValue<int>("theme", static_cast<CCNode*>(s)->getTag());
         refresh();
@@ -681,6 +768,7 @@ protected:
     bool init() {
         if (!Popup::init(300.f, 270.f, "square02b_001.png")) return false;
         m_bgSprite->setColor(shade(accent(), 0.28f));
+        m_mainLayer->addChild(NeonFrame::create(300.f, 270.f));
         this->setTitle("Search Mods");
         auto input = TextInput::create(220.f, "Type a mod name");
         input->setPosition({ 150.f, 212.f });
@@ -762,6 +850,7 @@ protected:
     bool init() {
         if (!Popup::init(420.f, 280.f, "square02b_001.png")) return false;
         m_bgSprite->setColor(shade(accent(), 0.28f));
+        m_mainLayer->addChild(NeonFrame::create(420.f, 280.f));
         this->setTitle("GAVEN MENU", "bigFont.fnt");
         line("v2.0.0  -  GEOMETRY DASH ENHANCEMENT SYSTEM", { 210.f, 236.f }, 0.3f, accent());
         m_cards = CCMenu::create();
