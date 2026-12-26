@@ -7,6 +7,7 @@
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/PlayerObject.hpp>
 #include <Geode/ui/GeodeUI.hpp>
+#include <Geode/ui/TextInput.hpp>
 #include <ctime>
 #include <cstring>
 #include <filesystem>
@@ -293,7 +294,10 @@ static constexpr Feature FEATURES[] = {
     {"accurate-percent", "Accurate %", 1},
     {"neon-bar", "Neon Progress", 1}, {"keys", "Key Overlay", 1}, {"cinema", "Cinema Bars", 1},
     {"night", "Night Tint", 1}, {"watermark", "Watermark", 1},
-    {"difficulty", "Difficulty Marker", 1},
+    {"difficulty", "Difficulty Marker", 1}, {"instant-respawn", "Instant Respawn", 0},
+    {"level-id", "Level ID", 8}, {"creator", "Creator Name", 8}, {"objects", "Object Count", 8},
+    {"physics", "Physics Info", 8}, {"frametime", "Performance", 8},
+    {"total-deaths", "Total Deaths", 8}, {"completions", "Completions", 8},
     {"hud-deaths", "Deaths", 2}, {"rainbow-trail", "Rainbow Trail", 4},
     {"hud-fps", "FPS", 2}, {"hud-clock", "Clock", 2}, {"hud-attempts", "Attempts", 2},
     {"hud-percent", "Progress", 2}, {"hud-clicks", "Clicks", 2}, {"hud-accuracy", "Noclip Accuracy", 2},
@@ -308,7 +312,8 @@ static constexpr Feature FEATURES[] = {
     {"hud-speed", "Speed Label", 2},
 };
 static constexpr int COUNT = sizeof(FEATURES) / sizeof(Feature);
-static constexpr char const* TABS[] = { "Player", "Visual", "Labels", "Speed", "Fun", "Theme", "Bot", "Windows" };
+static constexpr char const* TABS[] = { "Gameplay", "Visuals", "Stats", "Speed", "Player",
+    "Settings", "Bot", "Windows", "Creator" };
 static constexpr double SPEEDS[] = { 0.1, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0 };
 static const ccColor3B COLORS[] = { {0,200,255}, {255,70,90}, {90,255,120}, {200,110,255}, {255,160,40}, {255,110,200} };
 static constexpr char const* COLOR_NAMES[] = { "Blue", "Red", "Green", "Purple", "Orange", "Pink" };
@@ -375,12 +380,14 @@ public:
     }
 };
 
+static int s_openTab = 0;
+
 class GavenPopup : public Popup {
 protected:
-    CCNode* m_pages[8] = {};
+    CCNode* m_pages[9] = {};
     CCLabelBMFont* m_botText = nullptr;
-    CCMenu* m_menus[8] = {};
-    CCMenuItemSpriteExtra* m_tabs[8] = {};
+    CCMenu* m_menus[9] = {};
+    CCMenuItemSpriteExtra* m_tabs[9] = {};
     CCLabelBMFont* m_count = nullptr;
     CCLayerColor* m_side = nullptr;
     CCLayerColor* m_marker = nullptr;
@@ -421,8 +428,8 @@ protected:
         m_side->setPosition({ 10.f, 12.f });
         m_mainLayer->addChild(m_side, -1);
 
-        for (int t = 0; t < 8; t++) {
-            m_tabs[t] = button(m_buttonMenu, TABS[t], 80, { 60.f, 212.f - t * 27.f },
+        for (int t = 0; t < 9; t++) {
+            m_tabs[t] = button(m_buttonMenu, TABS[t], 80, { 60.f, 214.f - t * 24.f },
                 t, menu_selector(GavenPopup::onTab));
             m_pages[t] = CCNode::create();
             m_mainLayer->addChild(m_pages[t]);
@@ -439,14 +446,14 @@ protected:
                 CCMoveBy::create(time, { 0.f, 12.f }), CCMoveBy::create(time, { 0.f, -12.f }), nullptr)));
             m_mainLayer->addChild(dot, -1);
         }
-        int rows[7] = {};
+        int rows[9] = {};
         m_count = CCLabelBMFont::create("", "chatFont.fnt");
         m_count->setPosition({ 230.f, 22.f });
         m_mainLayer->addChild(m_count);
         for (int i = 0; i < COUNT; i++) {
             int t = FEATURES[i].tab;
             int n = rows[t]++;
-            bool wide = t <= 2 || t == 4; // two columns
+            bool wide = t <= 2 || t == 4 || t == 8; // two columns
             float x = wide && n % 2 ? 275.f : 135.f;
             float y = t == 5 ? 45.f : 205.f - (wide ? n / 2 : n) * 24.f;
             auto toggle = CCMenuItemToggler::createWithStandardSprites(
@@ -516,14 +523,18 @@ protected:
 
         button(m_buttonMenu, "All Off", 70, { 375.f, 24.f }, 0, menu_selector(GavenPopup::onReset));
 
-        for (int t = 0; t < 8; t++) { // tabs fly in one by one
+        for (int t = 0; t < 9; t++) { // tabs fly in one by one
             auto home = m_tabs[t]->getPosition();
             m_tabs[t]->setPosition({ home.x - 120.f, home.y });
             m_tabs[t]->runAction(CCSequence::create(CCDelayTime::create(t * 0.04f),
                 CCEaseBackOut::create(CCMoveTo::create(0.3f, home)), nullptr));
         }
+        for (auto tab : m_tabs) { // nine tabs need to be a bit smaller
+            tab->setScale(0.85f);
+            tab->m_baseScale = 0.85f;
+        }
         refresh();
-        showTab(0);
+        showTab(s_openTab);
         return true;
     }
 
@@ -554,11 +565,11 @@ protected:
     void showTab(int tab) {
         m_marker->stopAllActions();
         m_marker->runAction(CCEaseExponentialOut::create(
-            CCMoveTo::create(0.3f, { 12.f, 201.f - tab * 27.f })));
+            CCMoveTo::create(0.3f, { 12.f, 203.f - tab * 24.f })));
         m_pages[tab]->stopAllActions();
         m_pages[tab]->setPosition({ 30.f, 0.f });
         m_pages[tab]->runAction(CCEaseExponentialOut::create(CCMoveTo::create(0.3f, { 0.f, 0.f })));
-        for (int t = 0; t < 8; t++) {
+        for (int t = 0; t < 9; t++) {
             m_pages[t]->setVisible(t == tab);
             m_tabs[t]->setNormalImage(sprite(TABS[t], 80, t == tab));
             m_tabs[t]->updateSprite();
@@ -569,6 +580,8 @@ protected:
     void onToggle(CCObject* s) {
         auto toggle = static_cast<CCMenuItemToggler*>(s);
         bool now = !toggle->isToggled();
+        Mod::get()->setSavedValue<std::string>("recent2", Mod::get()->getSavedValue<std::string>("recent"));
+        Mod::get()->setSavedValue<std::string>("recent", std::string(FEATURES[toggle->getTag()].name));
         put(FEATURES[toggle->getTag()].key, now);
         refresh();
         auto note = fmt::format("{}: {}", FEATURES[toggle->getTag()].name, now ? "ON" : "OFF");
@@ -623,6 +636,147 @@ public:
     }
 };
 
+class SearchPopup : public Popup {
+protected:
+    CCMenu* m_list = nullptr;
+    CCNode* m_names = nullptr;
+    bool init() {
+        if (!Popup::init(300.f, 270.f, "GJ_square05.png")) return false;
+        this->setTitle("Search Mods");
+        auto input = TextInput::create(220.f, "Type a mod name");
+        input->setPosition({ 150.f, 212.f });
+        input->setCallback([this](std::string const& text) { this->fill(text); });
+        m_mainLayer->addChild(input);
+        m_names = CCNode::create();
+        m_mainLayer->addChild(m_names);
+        m_list = CCMenu::create();
+        m_list->setPosition({ 0.f, 0.f });
+        m_mainLayer->addChild(m_list);
+        this->fill("");
+        return true;
+    }
+    static std::string lower(std::string text) {
+        for (auto& c : text) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        return text;
+    }
+    void fill(std::string const& query) {
+        m_list->removeAllChildren();
+        m_names->removeAllChildren();
+        int shown = 0;
+        for (int i = 0; i < COUNT && shown < 6; i++) {
+            if (lower(FEATURES[i].name).find(lower(query)) == std::string::npos) continue;
+            float y = 175.f - shown++ * 28.f;
+            auto toggle = CCMenuItemToggler::createWithStandardSprites(
+                this, menu_selector(SearchPopup::onToggle), 0.65f);
+            toggle->setTag(i);
+            toggle->toggle(on(FEATURES[i].key));
+            toggle->setPosition({ 45.f, y });
+            m_list->addChild(toggle);
+            auto label = CCLabelBMFont::create(FEATURES[i].name, "bigFont.fnt");
+            label->limitLabelWidth(200.f, 0.45f, 0.1f);
+            label->setAnchorPoint({ 0.f, 0.5f });
+            label->setPosition({ 68.f, y });
+            m_names->addChild(label);
+        }
+    }
+    void onToggle(CCObject* s) {
+        auto toggle = static_cast<CCMenuItemToggler*>(s);
+        put(FEATURES[toggle->getTag()].key, !toggle->isToggled());
+    }
+public:
+    static SearchPopup* create() {
+        auto ret = new SearchPopup();
+        if (ret->init()) { ret->autorelease(); return ret; }
+        delete ret;
+        return nullptr;
+    }
+};
+
+class HomePopup : public Popup {
+protected:
+    CCMenu* m_cards = nullptr;
+    CCMenuItemSpriteExtra* make(std::string const& text, int width, CCPoint pos, int tag, SEL_MenuHandler call) {
+        auto item = CCMenuItemSpriteExtra::create(ButtonSprite::create(text.c_str(), width, true,
+            "bigFont.fnt", "GJ_button_04.png", 30.f, 0.45f), this, call);
+        item->setPosition(pos);
+        item->setTag(tag);
+        m_cards->addChild(item);
+        return item;
+    }
+    void line(std::string const& text, CCPoint pos, float scale, ccColor3B color) {
+        auto label = CCLabelBMFont::create(text.c_str(), "bigFont.fnt");
+        label->setPosition(pos);
+        label->limitLabelWidth(380.f, scale, 0.1f);
+        label->setColor(color);
+        m_mainLayer->addChild(label);
+    }
+    bool init() {
+        if (!Popup::init(420.f, 280.f, "GJ_square05.png")) return false;
+        this->setTitle("GAVEN MENU");
+        line("v2.0.0  -  GEOMETRY DASH ENHANCEMENT SYSTEM", { 210.f, 236.f }, 0.3f, accent());
+        m_cards = CCMenu::create();
+        m_cards->setPosition({ 0.f, 0.f });
+        m_mainLayer->addChild(m_cards);
+        for (int t = 0; t < 9; t++) {
+            int count = 0;
+            for (auto& f : FEATURES) if (f.tab == t) count++;
+            auto text = std::string(TABS[t]);
+            if (count && t != 5) text += fmt::format(" - {}", count);
+            auto card = make(text, 110, { 80.f + (t % 3) * 130.f, 200.f - (t / 3) * 38.f },
+                t, menu_selector(HomePopup::onCard));
+            card->setScale(0.f); // cards pop in one by one
+            card->runAction(CCSequence::create(CCDelayTime::create(t * 0.03f),
+                CCEaseBackOut::create(CCScaleTo::create(0.25f, 1.f)), nullptr));
+        }
+        make("Search", 90, { 80.f, 80.f }, 0, menu_selector(HomePopup::onSearch));
+        make("Export", 90, { 210.f, 80.f }, 0, menu_selector(HomePopup::onExport));
+        make("Import", 90, { 340.f, 80.f }, 0, menu_selector(HomePopup::onImport));
+        static constexpr char const* SPOTS[] = { "GM: Left", "GM: Right", "GM: Top" };
+        make(SPOTS[std::clamp<int>(Mod::get()->getSavedValue<int>("button-pos"), 0, 2)], 90,
+            { 340.f, 24.f }, 0, menu_selector(HomePopup::onSpot));
+        auto recent = Mod::get()->getSavedValue<std::string>("recent");
+        auto older = Mod::get()->getSavedValue<std::string>("recent2");
+        if (!recent.empty()) line("Recent: " + recent + (older.empty() ? "" : ", " + older),
+            { 210.f, 52.f }, 0.3f, { 200, 200, 200 });
+        line("STATUS: OPERATIONAL - ACTIVE", { 120.f, 22.f }, 0.3f, { 90, 255, 120 });
+        return true;
+    }
+    void onCard(CCObject* s) {
+        s_openTab = static_cast<CCNode*>(s)->getTag();
+        GavenPopup::create()->show();
+    }
+    void onSearch(CCObject*) { SearchPopup::create()->show(); }
+    void onExport(CCObject*) {
+        std::string code = "GM2";
+        for (auto& f : FEATURES) if (on(f.key)) code += std::string(" ") + f.key;
+        geode::utils::clipboard::write(code);
+        FLAlertLayer::create("Config", "Your setup was copied.", "OK")->show();
+    }
+    void onImport(CCObject*) {
+        std::istringstream in(geode::utils::clipboard::read());
+        std::string word;
+        if (!(in >> word) || word != "GM2") {
+            FLAlertLayer::create("Config", "Copy a Gaven Menu setup first.", "OK")->show();
+            return;
+        }
+        for (auto& f : FEATURES) put(f.key, false);
+        while (in >> word) for (auto& f : FEATURES) if (word == f.key) put(f.key, true);
+        FLAlertLayer::create("Config", "Setup loaded!", "OK")->show();
+    }
+    void onSpot(CCObject*) {
+        int next = (Mod::get()->getSavedValue<int>("button-pos") + 1) % 3;
+        Mod::get()->setSavedValue<int>("button-pos", next);
+        FLAlertLayer::create("GM Button", "It moves next time you pause.", "OK")->show();
+    }
+public:
+    static HomePopup* create() {
+        auto ret = new HomePopup();
+        if (ret->init()) { ret->autorelease(); return ret; }
+        delete ret;
+        return nullptr;
+    }
+};
+
 static void addOpenButton(CCNode* parent, CCObject* target, SEL_MenuHandler callback) {
     auto face = CCNode::create();
     face->setContentSize({ 44.f, 44.f });
@@ -636,7 +790,10 @@ static void addOpenButton(CCNode* parent, CCObject* target, SEL_MenuHandler call
     auto button = CCMenuItemSpriteExtra::create(face, target, callback);
     auto menu = CCMenu::create();
     menu->addChild(button);
-    menu->setPosition({ 35.f, CCDirector::get()->getWinSize().height / 2.f });
+    auto win = CCDirector::get()->getWinSize();
+    int spot = Mod::get()->getSavedValue<int>("button-pos"); // left, right, top
+    menu->setPosition({ spot == 1 ? win.width - 35.f : spot == 2 ? win.width / 2.f : 35.f,
+        spot == 2 ? win.height - 28.f : win.height / 2.f });
     parent->addChild(menu, 100);
 }
 
@@ -646,7 +803,7 @@ class $modify(GavenMenuLayer, MenuLayer) {
         addOpenButton(this, this, menu_selector(GavenMenuLayer::onGaven));
         return true;
     }
-    void onGaven(CCObject*) { GavenPopup::create()->show(); }
+    void onGaven(CCObject*) { HomePopup::create()->show(); }
 };
 
 class $modify(GavenPauseLayer, PauseLayer) {
@@ -654,7 +811,7 @@ class $modify(GavenPauseLayer, PauseLayer) {
         PauseLayer::customSetup();
         addOpenButton(this, this, menu_selector(GavenPauseLayer::onGaven));
     }
-    void onGaven(CCObject*) { GavenPopup::create()->show(); }
+    void onGaven(CCObject*) { HomePopup::create()->show(); }
 };
 
 // some level numbers are protected values, others are plain numbers
@@ -704,6 +861,7 @@ class $modify(GavenPlayLayer, PlayLayer) {
         int mile = 0;
         float run = 0.f;
         bool hidden = false;
+        float deadFor = 0.f;
         CCLabelBMFont* diff = nullptr;
         CCSprite* face = nullptr;
         CCDrawNode* keyDraw = nullptr;
@@ -821,6 +979,14 @@ class $modify(GavenPlayLayer, PlayLayer) {
         }
         auto f = m_fields.self();
         if (cheating()) f->cheated = true;
+        if (on("instant-respawn") && !s_fw && m_player1 && m_player1->m_isDead) {
+            f->deadFor += CCDirector::get()->getDeltaTime();
+            if (f->deadFor > 0.1f) {
+                f->deadFor = 0.f;
+                this->resetLevel();
+                return;
+            }
+        } else f->deadFor = 0.f;
         if (m_attemptLabel) m_attemptLabel->setVisible(!on("hide-attempts"));
         if (on("hide-bar") && m_progressBar) m_progressBar->setVisible(false);
         if (on("accurate-percent") && m_percentageLabel) {
@@ -1182,6 +1348,16 @@ class $modify(GavenPlayLayer, PlayLayer) {
         std::string text;
         auto big = fmt::format("{:.0f}%", this->getCurrentPercent());
         f->big->setString(big.c_str());
+        if (on("level-id")) text += fmt::format("ID: {}\n", levelNumber(m_level->m_levelID));
+        if (on("creator")) text += fmt::format("By: {}\n", m_level->m_creatorName);
+        if (on("objects")) text += fmt::format("Objects: {}\n", levelNumber(m_level->m_objectCount));
+        if (on("physics") && m_player1) text += fmt::format("Y Speed: {:.2f}\nGravity: {}\n",
+            static_cast<double>(m_player1->m_yVelocity), m_player1->m_isUpsideDown ? "Flipped" : "Normal");
+        if (on("frametime")) text += fmt::format("Frame: {:.1f}ms\n", 1000.f / std::max(f->fps, 1.f));
+        if (on("total-deaths")) text += fmt::format("Total Deaths: {}\n",
+            Mod::get()->getSavedValue<int>("total-deaths-count"));
+        if (on("completions")) text += fmt::format("Completions: {}\n",
+            Mod::get()->getSavedValue<int>("completions-count"));
         if (on("hud-mode") && m_player1) {
             auto p = m_player1;
             auto mode = p->m_isShip ? "Ship" : p->m_isBall ? "Ball" : p->m_isBird ? "UFO"
@@ -1263,6 +1439,9 @@ class $modify(GavenPlayLayer, PlayLayer) {
             saveMacro();
             s_bot = s_armed = 0;
         }
+        if (!m_isTestMode && !m_isPracticeMode) // real wins only
+            Mod::get()->setSavedValue<int>("completions-count",
+                Mod::get()->getSavedValue<int>("completions-count") + 1);
         PlayLayer::levelComplete();
         m_isTestMode = testMode;
     }
@@ -1325,7 +1504,11 @@ class $modify(HardStreak) {
 class $modify(PlayerObject) {
     void playDeathEffect() {
         auto play = PlayLayer::get();
-        if (play && play->m_player1 == this) s_deaths++;
+        if (play && play->m_player1 == this) {
+            s_deaths++;
+            Mod::get()->setSavedValue<int>("total-deaths-count",
+                Mod::get()->getSavedValue<int>("total-deaths-count") + 1);
+        }
         if (on("no-death-fx")) return;
         PlayerObject::playDeathEffect();
     }
