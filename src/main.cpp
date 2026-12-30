@@ -991,6 +991,15 @@ static std::pair<char const*, ccColor3B> levelDifficulty(GJGameLevel* level) {
     }
 }
 
+static bool playerHolding(auto* player) {
+    if constexpr (requires { player->m_holdingButtons; }) {
+        if (!player) return false;
+        auto it = player->m_holdingButtons.find(1);
+        return it != player->m_holdingButtons.end() && it->second;
+    }
+    else return false;
+}
+
 class $modify(GavenPlayLayer, PlayLayer) {
     struct Fields {
         bool cheated = false, hit = false;
@@ -1339,9 +1348,10 @@ class $modify(GavenPlayLayer, PlayLayer) {
         // key style: 0 = latest, 1 = version 2, 2 = version 1
         int style = std::clamp<int>(Mod::get()->getSavedValue<int>("key-style"), 0, 2);
         bool keys = on("keys");
+        bool held = s_held || playerHolding(m_player1);
         f->key->setVisible(keys && style == 2);
-        f->key->setColor(s_held ? accent() : ccColor3B{255, 255, 255});
-        f->key->setOpacity(s_held ? 230 : 60);
+        f->key->setColor(held ? accent() : ccColor3B{255, 255, 255});
+        f->key->setOpacity(held ? 230 : 60);
         f->keyCount->setVisible(keys && style != 2);
         f->keyCps->setVisible(keys && style == 0);
         f->keyDraw->clear();
@@ -1350,9 +1360,11 @@ class $modify(GavenPlayLayer, PlayLayer) {
             if (s_clicks > f->lastClicks) f->bars.push_back({ f->time, -1.f });
             f->lastClicks = s_clicks;
         }
-        if (!s_held && !f->bars.empty() && f->bars.back().second < 0.f)
+        if (held && (f->bars.empty() || f->bars.back().second >= 0.f))
+            f->bars.push_back({ f->time, -1.f }); // a hold with no new click
+        if (!held && !f->bars.empty() && f->bars.back().second < 0.f)
             f->bars.back().second = f->time + 0.03f;
-        f->press += ((s_held ? 1.f : 0.f) - f->press) * std::min(1.f, real * 18.f);
+        f->press += ((held ? 1.f : 0.f) - f->press) * std::min(1.f, real * 18.f);
         while (!f->bars.empty() && f->bars.front().second >= 0.f && f->time - f->bars.front().second > 1.f)
             f->bars.pop_front();
         if (keys && style == 1) {
@@ -1402,7 +1414,7 @@ class $modify(GavenPlayLayer, PlayLayer) {
                 }
                 f->keyDraw->drawPolygon(v, 16, fill, width, edge);
             };
-            auto live = s_held ? hue(f->time * 0.8f) : accent();
+            auto live = held ? hue(f->time * 0.8f) : accent();
             for (auto& bar : f->bars) {
                 auto color = hue(bar.first * 0.45f); // each tap gets its own color
                 float top = std::min(cy + 28.f + (f->time - bar.first) * 140.f, 210.f);
@@ -1502,6 +1514,14 @@ class $modify(GavenPlayLayer, PlayLayer) {
 
         if (real > 0.f) f->fps += (1.f / real - f->fps) * 0.05f;
 
+        if (keys && held && style != 2) { // dots keep rising during long holds
+            float x = size.width - (style == 0 ? 34.f : 32.f);
+            for (int i = 0; i < 5; i++) {
+                float rise = std::fmod(f->time * 110.f + i * 24.f, 120.f);
+                float fade = 1.f - rise / 120.f;
+                f->keyDraw->drawDot({ x, 60.f + rise }, 3.f, ccc4f(fade, fade, fade, fade));
+            }
+        }
         // redraw text only 10 times a second
         f->refresh += real;
         if (f->refresh < 0.1f) return;
