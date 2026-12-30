@@ -269,6 +269,7 @@ static bool cheating() { return s_bot == 2 || on("noclip") || on("jump-hack") ||
 static int s_clicks = 0;
 static int s_deaths = 0;
 static bool s_held = false;
+static bool s_counted = false, s_wasHeld = false;
 static float s_time = 0.f;
 static std::deque<float> s_recent;
 
@@ -852,7 +853,7 @@ protected:
         m_bgSprite->setColor(shade(accent(), 0.28f));
         m_mainLayer->addChild(NeonFrame::create(420.f, 280.f));
         this->setTitle("GAVEN MENU", "bigFont.fnt");
-        line("v2.0.0  -  GEOMETRY DASH ENHANCEMENT SYSTEM", { 210.f, 236.f }, 0.3f, accent());
+        line("v2.05  -  GEOMETRY DASH ENHANCEMENT SYSTEM", { 210.f, 236.f }, 0.3f, accent());
         m_cards = CCMenu::create();
         m_cards->setPosition({ 0.f, 0.f });
         m_mainLayer->addChild(m_cards);
@@ -1064,6 +1065,7 @@ class $modify(GavenPlayLayer, PlayLayer) {
         s_clicks = 0;
         s_recent.clear();
         s_held = false;
+        s_counted = s_wasHeld = false;
         m_fields->points.clear();
         m_fields->mile = 0;
         m_fields->bars.clear();
@@ -1514,14 +1516,6 @@ class $modify(GavenPlayLayer, PlayLayer) {
 
         if (real > 0.f) f->fps += (1.f / real - f->fps) * 0.05f;
 
-        if (keys && held && style != 2) { // dots keep rising during long holds
-            float x = size.width - (style == 0 ? 34.f : 32.f);
-            for (int i = 0; i < 5; i++) {
-                float rise = std::fmod(f->time * 110.f + i * 24.f, 120.f);
-                float fade = 1.f - rise / 120.f;
-                f->keyDraw->drawDot({ x, 60.f + rise }, 3.f, ccc4f(fade, fade, fade, fade));
-            }
-        }
         // redraw text only 10 times a second
         f->refresh += real;
         if (f->refresh < 0.1f) return;
@@ -1646,6 +1640,14 @@ class $modify(GJBaseGameLayer) {
         }
         GJBaseGameLayer::processCommands(dt, isHalfTick, isLastTick);
         if (playing) {
+            // other bots can press the icon directly, so count those presses too
+            bool held = playerHolding(m_player1);
+            if (held && !s_wasHeld && !s_counted) {
+                s_clicks++;
+                s_recent.push_back(s_time);
+            }
+            s_wasHeld = held;
+            s_counted = false;
             s_inTick = false;
             if (s_fw && !s_fwDead && s_tick >= s_fwTarget) s_fwPassed = true;
         }
@@ -1664,6 +1666,7 @@ class $modify(GJBaseGameLayer) {
         }
         if (button == 1) s_held = down;
         if (down) {
+            s_counted = true;
             s_clicks++;
             s_recent.push_back(s_time);
         }
