@@ -1066,9 +1066,9 @@ class $modify(GavenPlayLayer, PlayLayer) {
         CCLayerColor* flash = nullptr;
     };
 
-    bool init(GJGameLevel* level, bool useReplay, bool dontCreateObjects) {
+    bool init(GJGameLevel* level, bool dontCreateObjects) {
         if (on("auto-ldm") && level) useLowDetail(level);
-        return PlayLayer::init(level, useReplay, dontCreateObjects);
+        return PlayLayer::init(level, dontCreateObjects);
     }
 
     void addObject(GameObject* object) {
