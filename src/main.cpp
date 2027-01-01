@@ -1703,9 +1703,19 @@ class $modify(GavenPlayLayer, PlayLayer) {
     }
 };
 
-static void useStartPos(auto* play, GameObject* object) {
+// 2.2091 renamed setStartPosObject to setActiveStartPosObject
+static bool useStartPos(auto* play, GameObject* object) {
     auto start = static_cast<StartPosObject*>(object);
-    if constexpr (requires { play->setStartPosObject(start); }) play->setStartPosObject(start);
+    if constexpr (requires { play->setActiveStartPosObject(start); }) {
+        play->setActiveStartPosObject(start);
+        return true;
+    } else if constexpr (requires { play->setStartPosObject(start); }) {
+        play->setStartPosObject(start);
+        return true;
+    } else if constexpr (requires { play->m_startPosObject = start; }) {
+        play->m_startPosObject = start;
+        return true;
+    } else return false;
 }
 
 // StartPos arrows in the pause menu
@@ -1748,7 +1758,10 @@ class $modify(StartPosPause, PauseLayer) {
         this->onResume(nullptr);
         if (play->m_isPracticeMode) play->togglePracticeMode(false);
         play->m_isTestMode = true;
-        useStartPos(play, target);
+        if (!useStartPos(play, target)) {
+            FLAlertLayer::create("StartPos", "This game version is not supported.", "OK")->show();
+            return;
+        }
         play->resetLevel();
         play->startMusic();
     }
