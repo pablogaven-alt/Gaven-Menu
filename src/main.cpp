@@ -296,6 +296,8 @@ static constexpr Feature FEATURES[] = {
     {"neon-bar", "Neon Progress", 1}, {"keys", "Key Overlay", 1}, {"cinema", "Cinema Bars", 1},
     {"night", "Night Tint", 1}, {"watermark", "Watermark", 1},
     {"difficulty", "Difficulty Marker", 1}, {"instant-respawn", "Instant Respawn", 0},
+    {"custom-colors", "Custom Icon Colors", 4}, {"fireworks", "Victory Fireworks", 4},
+    {"auto-ldm", "Auto LDM", 8}, {"startpos-switch", "StartPos Switcher", 8}, {"record-mode", "Recording Mode", 8}, {"menu-sparkle", "Menu Sparkles", 8},
     {"obj-hitbox", "Object Hitboxes", 1}, {"rainbow-wave", "Rainbow Wave", 4}, {"ring-death", "Ring Death Effect", 4},
     {"level-id", "Level ID", 8}, {"creator", "Creator Name", 8}, {"objects", "Object Count", 8},
     {"physics", "Physics Info", 8}, {"frametime", "Performance", 8},
@@ -346,12 +348,12 @@ class NeonFrame : public CCDrawNode {
 protected:
     float m_w = 0.f, m_h = 0.f, m_time = 0.f;
     void stroke(CCPoint a, CCPoint b) {
-        for (int i = 0; i < 10; i++) { // short pieces give a smooth gradient
-            auto from = a + (b - a) * (i / 10.f);
-            auto to = a + (b - a) * ((i + 1) / 10.f);
+        for (int i = 0; i < 6; i++) { // short pieces give a smooth gradient
+            auto from = a + (b - a) * (i / 6.f);
+            auto to = a + (b - a) * ((i + 1) / 6.f);
             float mix = 0.5f + 0.5f * std::sin((from.x - from.y) * 0.012f + m_time * 2.f);
-            auto x = EDGES[edgeIndex(0)];
-            auto y = EDGES[edgeIndex(1)];
+            auto x = m_a;
+            auto y = m_b;
             auto color = [&](float alpha) {
                 return ccc4f((x.r + (y.r - x.r) * mix) / 255.f * alpha,
                     (x.g + (y.g - x.g) * mix) / 255.f * alpha,
@@ -363,8 +365,11 @@ protected:
         }
     }
     bool m_faint = false;
+    ccColor3B m_a, m_b;
     void redraw() {
         this->clear();
+        m_a = EDGES[edgeIndex(0)];
+        m_b = EDGES[edgeIndex(1)];
         m_faint = false;
         float inset = 4.f, round = 16.f;
         CCPoint centers[] = { { m_w - inset - round, m_h - inset - round },
@@ -853,7 +858,7 @@ protected:
         m_bgSprite->setColor(shade(accent(), 0.28f));
         m_mainLayer->addChild(NeonFrame::create(420.f, 280.f));
         this->setTitle("GAVEN MENU", "bigFont.fnt");
-        line("v2.05  -  GEOMETRY DASH ENHANCEMENT SYSTEM", { 210.f, 236.f }, 0.3f, accent());
+        line("v2.75  -  GEOMETRY DASH ENHANCEMENT SYSTEM", { 210.f, 236.f }, 0.3f, accent());
         m_cards = CCMenu::create();
         m_cards->setPosition({ 0.f, 0.f });
         m_mainLayer->addChild(m_cards);
@@ -880,6 +885,7 @@ protected:
             { 210.f, 52.f }, 0.3f, { 200, 200, 200 });
         m_title->setColor(accent());
         this->schedule(schedule_selector(HomePopup::recolor), 0.2f);
+        make("History", 70, { 250.f, 24.f }, 0, menu_selector(HomePopup::onHistory));
         line("STATUS: OPERATIONAL - ACTIVE", { 120.f, 22.f }, 0.3f, { 90, 255, 120 });
         return true;
     }
@@ -887,6 +893,10 @@ protected:
         m_bgSprite->setColor(shade(accent(), 0.28f));
         m_title->setColor(accent());
         for (auto node : CCArrayExt<CCNode*>(m_cards->getChildren())) paint(node, accent());
+    }
+    void onHistory(CCObject*) {
+        auto history = Mod::get()->getSavedValue<std::string>("history");
+        FLAlertLayer::create("Completions", history.empty() ? "No wins saved yet." : history, "OK")->show();
     }
     void onCard(CCObject* s) {
         s_openTab = static_cast<CCNode*>(s)->getTag();
@@ -948,6 +958,21 @@ class $modify(GavenMenuLayer, MenuLayer) {
     bool init() {
         if (!MenuLayer::init()) return false;
         addOpenButton(this, this, menu_selector(GavenMenuLayer::onGaven));
+        if (on("menu-sparkle")) {
+            auto win = CCDirector::get()->getWinSize();
+            for (int i = 0; i < 18; i++) {
+                auto gem = CCDrawNode::create();
+                auto c = EDGES[edgeIndex(i % 2)];
+                float size = 3.f + i % 4;
+                CCPoint v[] = { { 0.f, size }, { size, 0.f }, { 0.f, -size }, { -size, 0.f } };
+                gem->drawPolygon(v, 4, ccc4f(c.r / 400.f, c.g / 400.f, c.b / 400.f, 0.6f), 0.f, ccc4f(0.f, 0.f, 0.f, 0.f));
+                gem->setPosition({ std::fmod(i * 97.f, win.width), std::fmod(i * 61.f, win.height) });
+                float time = 2.f + i % 3;
+                gem->runAction(CCRepeatForever::create(CCSequence::create(
+                    CCMoveBy::create(time, { 0.f, 25.f }), CCMoveBy::create(time, { 0.f, -25.f }), nullptr)));
+                this->addChild(gem, -1);
+            }
+        }
         return true;
     }
     void onGaven(CCObject*) { HomePopup::create()->show(); }
@@ -992,6 +1017,9 @@ static std::pair<char const*, ccColor3B> levelDifficulty(GJGameLevel* level) {
     }
 }
 
+static void useLowDetail(auto* level) {
+    if constexpr (requires { level->m_lowDetailModeToggled; }) level->m_lowDetailModeToggled = true;
+}
 static bool playerHolding(auto* player) {
     if constexpr (requires { player->m_holdingButtons; }) {
         if (!player) return false;
@@ -1018,6 +1046,9 @@ class $modify(GavenPlayLayer, PlayLayer) {
         float run = 0.f;
         bool hidden = false;
         float deadFor = 0.f;
+        std::vector<GameObject*> starts; // StartPos objects in this level
+        int startIndex = 0;
+        bool switched = false;
         CCLabelBMFont* diff = nullptr;
         CCSprite* face = nullptr;
         CCDrawNode* keyDraw = nullptr;
@@ -1034,6 +1065,16 @@ class $modify(GavenPlayLayer, PlayLayer) {
         CCLabelBMFont* hud = nullptr;
         CCLayerColor* flash = nullptr;
     };
+
+    bool init(GJGameLevel* level, bool useReplay, bool dontCreateObjects) {
+        if (on("auto-ldm") && level) useLowDetail(level);
+        return PlayLayer::init(level, useReplay, dontCreateObjects);
+    }
+
+    void addObject(GameObject* object) {
+        PlayLayer::addObject(object);
+        if (object && object->m_objectID == 31) m_fields->starts.push_back(object);
+    }
 
     void resetLevel() {
         if (s_fwRequest && !m_isPracticeMode) {
@@ -1135,7 +1176,7 @@ class $modify(GavenPlayLayer, PlayLayer) {
             s_fwShow = 0;
         }
         auto f = m_fields.self();
-        if (cheating()) f->cheated = true;
+        if (cheating() || f->switched) f->cheated = true;
         if (on("instant-respawn") && !s_fw && m_player1 && m_player1->m_isDead) {
             f->deadFor += CCDirector::get()->getDeltaTime();
             if (f->deadFor > 0.1f) {
@@ -1246,14 +1287,15 @@ class $modify(GavenPlayLayer, PlayLayer) {
         f->flash->setColor(red || !disco ? ccColor3B{255, 0, 0} : hue(f->time * 0.25f));
         f->flash->setOpacity(red ? 70 : disco ? 30 : 0);
 
-        if (on("rainbow-player") && m_player1) {
+        if ((on("rainbow-player") || on("custom-colors")) && m_player1) {
             if (!f->colored) {
                 f->color1 = m_player1->m_playerColor1;
                 f->color2 = m_player1->m_playerColor2;
                 f->colored = true;
             }
-            m_player1->setColor(hue(f->time * 0.5f));
-            m_player1->setSecondColor(hue(f->time * 0.5f + 0.5f));
+            bool rainbow = on("rainbow-player"); // custom uses the two outline colors
+            m_player1->setColor(rainbow ? hue(f->time * 0.5f) : EDGES[edgeIndex(0)]);
+            m_player1->setSecondColor(rainbow ? hue(f->time * 0.5f + 0.5f) : EDGES[edgeIndex(1)]);
         } else if (f->colored && m_player1) {
             m_player1->setColor(f->color1);
             m_player1->setSecondColor(f->color2);
@@ -1516,6 +1558,14 @@ class $modify(GavenPlayLayer, PlayLayer) {
 
         if (real > 0.f) f->fps += (1.f / real - f->fps) * 0.05f;
 
+        bool clean = on("record-mode"); // hides every overlay for recording
+        f->hud->setVisible(!clean);
+        if (clean) {
+            CCNode* overlays[] = { f->mark, f->diff, f->face, f->keyDraw, f->keyCount, f->keyCps,
+                f->key, f->big, f->bar, f->progress, f->ms };
+            for (auto node : overlays) if (node) node->setVisible(false);
+            for (auto row : f->rows) row->setVisible(false);
+        } else f->keyDraw->setVisible(true);
         // redraw text only 10 times a second
         f->refresh += real;
         if (f->refresh < 0.1f) return;
@@ -1614,11 +1664,93 @@ class $modify(GavenPlayLayer, PlayLayer) {
             saveMacro();
             s_bot = s_armed = 0;
         }
+        if (!m_isTestMode && !m_isPracticeMode) { // save the win in the history
+            char date[16];
+            std::time_t today = std::time(nullptr);
+            std::strftime(date, sizeof(date), "%m/%d", std::localtime(&today));
+            auto history = fmt::format("{}  {}\n{}", date, m_level->m_levelName,
+                Mod::get()->getSavedValue<std::string>("history"));
+            size_t end = 0;
+            for (int i = 0; i < 8 && end < history.size(); i++) end = history.find('\n', end) + 1;
+            Mod::get()->setSavedValue<std::string>("history", history.substr(0, end));
+        }
+        if (on("fireworks")) {
+            auto win = CCDirector::get()->getWinSize();
+            for (int n = 0; n < 8; n++) {
+                auto burst = CCDrawNode::create();
+                auto c = hue(n * 0.13f);
+                auto col = ccc4f(c.r / 255.f, c.g / 255.f, c.b / 255.f, 1.f);
+                for (int i = 0; i < 16; i++) {
+                    float a = i * 0.3927f;
+                    burst->drawSegment({ std::cos(a) * 14.f, std::sin(a) * 14.f },
+                        { std::cos(a) * 30.f, std::sin(a) * 30.f }, 1.5f, col);
+                }
+                burst->setPosition({ win.width * (0.15f + (n * 37 % 70) / 100.f),
+                    win.height * (0.4f + (n * 23 % 50) / 100.f) });
+                burst->setScale(0.1f);
+                burst->setVisible(false);
+                burst->runAction(CCSequence::create(CCDelayTime::create(n * 0.18f), CCShow::create(),
+                    CCEaseExponentialOut::create(CCScaleTo::create(0.6f, 1.6f)),
+                    CCCallFunc::create(burst, callfunc_selector(CCNode::removeFromParent)), nullptr));
+                this->addChild(burst, 2000);
+            }
+        }
         if (!m_isTestMode && !m_isPracticeMode) // real wins only
             Mod::get()->setSavedValue<int>("completions-count",
                 Mod::get()->getSavedValue<int>("completions-count") + 1);
         PlayLayer::levelComplete();
         m_isTestMode = testMode;
+    }
+};
+
+static void useStartPos(auto* play, GameObject* object) {
+    auto start = static_cast<StartPosObject*>(object);
+    if constexpr (requires { play->setStartPosObject(start); }) play->setStartPosObject(start);
+}
+
+// StartPos arrows in the pause menu
+class $modify(StartPosPause, PauseLayer) {
+    void customSetup() {
+        PauseLayer::customSetup();
+        auto play = static_cast<GavenPlayLayer*>(PlayLayer::get());
+        if (!play || !on("startpos-switch")) return;
+        auto win = CCDirector::get()->getWinSize();
+        int count = static_cast<int>(play->m_fields->starts.size());
+        auto text = count ? fmt::format("StartPos {}/{}", play->m_fields->startIndex, count)
+            : std::string("No StartPos here");
+        auto label = CCLabelBMFont::create(text.c_str(), "bigFont.fnt");
+        label->setScale(0.45f);
+        label->setPosition({ win.width / 2.f, 22.f });
+        this->addChild(label, 100);
+        if (!count) return;
+        auto menu = CCMenu::create();
+        menu->setPosition({ 0.f, 0.f });
+        for (int way : { -1, 1 }) {
+            auto arrow = CCMenuItemSpriteExtra::create(ButtonSprite::create(way < 0 ? "<" : ">"),
+                this, menu_selector(StartPosPause::onStartPos));
+            arrow->setTag(way);
+            arrow->setPosition({ win.width / 2.f + way * 100.f, 22.f });
+            menu->addChild(arrow);
+        }
+        this->addChild(menu, 100);
+    }
+    void onStartPos(CCObject* sender) {
+        int way = static_cast<CCNode*>(sender)->getTag();
+        auto play = static_cast<GavenPlayLayer*>(PlayLayer::get());
+        if (!play) return;
+        auto fields = play->m_fields.self();
+        std::sort(fields->starts.begin(), fields->starts.end(),
+            [](GameObject* a, GameObject* b) { return a->getPositionX() < b->getPositionX(); });
+        int count = static_cast<int>(fields->starts.size()) + 1; // 0 is the level start
+        fields->startIndex = (fields->startIndex + way + count) % count;
+        fields->switched = true; // no progress is saved after switching
+        auto target = fields->startIndex ? fields->starts[fields->startIndex - 1] : nullptr;
+        this->onResume(nullptr);
+        if (play->m_isPracticeMode) play->togglePracticeMode(false);
+        play->m_isTestMode = true;
+        useStartPos(play, target);
+        play->resetLevel();
+        play->startMusic();
     }
 };
 
